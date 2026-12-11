@@ -62,6 +62,7 @@ th{color:#94a3b8;text-align:left}
 <label><input id="p_pagos" type="checkbox"> Pagos</label>
 <label><input id="p_bd" type="checkbox"> BD</label>
 <label><input id="p_rollos" type="checkbox"> Rollos</label>
+<label><input id="p_ingresos_diarios" type="checkbox"> Ingresos diarios</label>
 <label><input id="p_stock" type="checkbox"> Stock Online</label>
 </div>
 </div>
@@ -80,13 +81,13 @@ function permisos(){
  return {
   INGRESOS_EGRESOS:qs('p_ie').checked,TAREAS:qs('p_tareas').checked,
   PRODUCCION:qs('p_prod').checked,TALLERES:qs('p_tall').checked,
-  PAGOS:qs('p_pagos').checked,BD:qs('p_bd').checked,ROLLOS:qs('p_rollos').checked,STOCK_ONLINE:qs('p_stock').checked
+  PAGOS:qs('p_pagos').checked,BD:qs('p_bd').checked,ROLLOS:qs('p_rollos').checked,STOCK_ONLINE:qs('p_stock').checked,INGRESOS_DIARIOS:qs('p_ingresos_diarios').checked
  };
 }
 function setPermisos(p){
  qs('p_ie').checked=!!p.INGRESOS_EGRESOS; qs('p_tareas').checked=!!p.TAREAS;
  qs('p_prod').checked=!!p.PRODUCCION; qs('p_tall').checked=!!p.TALLERES;
- qs('p_pagos').checked=!!p.PAGOS; qs('p_bd').checked=!!p.BD; qs('p_rollos').checked=!!p.ROLLOS; qs('p_stock').checked=!!p.STOCK_ONLINE;
+ qs('p_pagos').checked=!!p.PAGOS; qs('p_bd').checked=!!p.BD; qs('p_rollos').checked=!!p.ROLLOS; qs('p_stock').checked=!!p.STOCK_ONLINE; qs('p_ingresos_diarios').checked=!!p.INGRESOS_DIARIOS;
 }
 async function cargar(){
  const r=await fetch('/api/admin/usuarios');

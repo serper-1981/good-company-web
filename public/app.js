@@ -1,3493 +1,438 @@
-
-
-
-function mostrarToast(mensaje, duracion = 2000) {
-    let toast = document.getElementById('gc-toast');
-
-    if (!toast) {
-        toast = document.createElement('div');
-        toast.id = 'gc-toast';
-        toast.className = 'gc-toast';
-        document.body.appendChild(toast);
+let categoryOrder=[];let products=[];const root=document.querySelector('#catalog'),status=document.querySelector('#status'),search=document.querySelector('#search'),filter=document.querySelector('#filter'),colorFilter=document.querySelector('#color-filter'),refresh={disabled:false};
+const imported=x=>/IMPORTAD/i.test((x.line||'')+' '+(x.motivo||'')) || /\bJENBACH\b/i.test([x.category,x.description,x.code].join(' '));
+// JENBACH es una marca, no un sinónimo de IMPORTADO.
+// Se identifica por las categorías explícitas de MASTER (MOCHILAS JENBACH,
+// BILLETERAS JENBACH, OFERTA JENBACH), nunca solo por el motivo IMPORTADO.
+const jenbach=x=>/\bJENBACH\b/i.test([x.category,x.description,x.code,x.line].join(' '));
+const offer=x=>Boolean(x.offerPrices?.normal&&x.offerPrices?.discounted)||/\bOFERTAS?\b|\d+\s*%\s*OFF|PROMOCI[ÓO]N/i.test([x.code,x.category,x.line,x.description].join(' '));
+// Formato visual argentino: no altera los importes guardados en MASTER.
+function formatMoney(value){
+  const raw=String(value??'').replace(/[^\d.,]/g,'').trim();
+  if(!raw)return String(value??'');
+  // Los precios de MASTER se expresan en pesos enteros con puntos de miles.
+  const digits=raw.replace(/\D/g,'');
+  return '$'+digits.replace(/\B(?=(\d{3})+(?!\d))/g,'.');
+}
+function amountWithIva(container,price,priceClass){
+  container.append(el('span',priceClass,formatMoney(price)),el('span','iva-note','+ IVA'));
+}
+function el(tag,cls,text){const n=document.createElement(tag);if(cls)n.className=cls;if(text!==undefined)n.textContent=text;return n}
+// Filtros basados en categorías reales de MASTER, sin excluir productos JENBACH.
+const normalized=x=>String(x||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/\s+/g,' ').trim().toUpperCase();
+const categoryOf=x=>normalized(x.category)||'SIN CATEGORIA';
+const baseCategory=x=>categoryOf(x).replace(/\bJENBACH\b/g,'').replace(/\bOFERTAS?\b/g,'').replace(/\s+/g,' ').trim();
+const national=x=>!imported(x)&&!jenbach(x);
+const lineGroup=x=>jenbach(x)?'jenbach':(imported(x)?'imported':'national');
+// Prioridad visual: NUEVA TEMPORADA al comienzo, sin alterar los datos de MASTER.
+const newSeason=x=>/NUEVA\s+TEMPORADA/i.test([x.category,x.description,x.code,x.line].join(' '));
+// Secciones dinámicas: nacional primero, importado después y ofertas al final.
+// Cada opción guarda la línea para evitar mezclar categorías con el mismo nombre.
+const canonicalCategory=x=>normalized(x).replace(/\bPARAGAS\b/g,'PARAGUAS').replace(/\bPORTA\s*COSMETICOS\b/g,'PORTACOSMETICOS').replace(/\bPORTA\s*CELULARES\b/g,'PORTACELULARES');
+function matchesCategory(x,f){
+  if(f==='all')return true;
+  if(f==='season')return national(x)&&newSeason(x);
+  if(f==='offers')return offer(x);
+  if(f==='national'||f==='imported'||f==='jenbach')return lineGroup(x)===f;
+  if(f.startsWith('offers:'))return offer(x)&&lineGroup(x)===f.slice(7);
+  if(f.startsWith('cat:')){
+    const parts=f.split(':');
+    if(parts.length!==3||lineGroup(x)!==parts[1])return false;
+    return canonicalCategory(categoryOf(x))===parts[2];
+  }
+  return false;
+}
+function updateCategories(){
+  const selected=filter.value;
+  filter.replaceChildren();
+  const add=(parent,value,label)=>{const option=document.createElement('option');option.value=value;option.textContent=label;parent.append(option)};
+  const mobile=window.matchMedia('(max-width:768px)').matches;
+  add(filter,'all',mobile?'CATEGORÍA':'VER TODOS');
+  if(mobile)add(filter,'__todos_categoria__','VER TODOS');
+  const categories={national:new Map(),imported:new Map(),jenbach:new Map()};
+  for(const x of products){
+    const category=categoryOf(x);
+    if(category==='SIN CATEGORIA')continue;
+    const key=canonicalCategory(category);
+    const destination=categories[lineGroup(x)];
+    // Las ofertas permanecen también en su categoría habitual cuando MASTER la informa.
+    // Si MASTER solo dice OFERTAS, aparecen en OFERTAS de su línea.
+    if(!destination.has(key)&&!/^OFERTAS?(?: NACIONAL| IMPORTADO| IMPORTADAS| JENBACH)?$/.test(key))destination.set(key,category);
+  }
+  const section=(title,value,withSeason=false)=>{
+    const group=document.createElement('optgroup');group.label=title;
+    add(group,value,'TODOS · '+title);
+    if(withSeason&&products.some(x=>national(x)&&newSeason(x)))add(group,'season','NUEVA TEMPORADA');
+    for(const [key,label] of [...categories[value]].sort((a,b)=>a[1].localeCompare(b[1],'es',{sensitivity:'base'}))){
+      if(withSeason&&key==='NUEVA TEMPORADA')continue;
+      add(group,'cat:'+value+':'+key,label);
     }
+    filter.append(group);
+  };
+  section('LÍNEA NACIONAL','national',true);
+  section('LÍNEA IMPORTADA','imported');
+  section('LÍNEA JENBACH','jenbach');
+  if(products.some(offer)){
+    const group=document.createElement('optgroup');group.label='OFERTAS';
+    add(group,'offers','OFERTAS');
+    filter.append(group);
+  }
+  filter.value=[...filter.querySelectorAll('option')].some(o=>o.value===selected)?selected:'all';
+}
+// Filtro de colores: exclusivamente artículos de LÍNEA NACIONAL publicados con STOCK=SI.
+// Normalizamos tildes, mayúsculas y espacios, sin perder el nombre mostrado en ADMIN.
+function availableColors(x){
+ const fromNames=Array.isArray(x.colors)?x.colors:[];
+ const fromImages=Array.isArray(x.colorImages)?x.colorImages.map(c=>c.name):[];
+ return [...fromNames,...fromImages].map(c=>String(c||'').trim()).filter(Boolean);
+}
+// Los nombres originales de MASTER se conservan como valores del filtro.
+// Un nombre de una sola palabra es PU. Para nombres compuestos se detecta
+// el material como prefijo, sin una lista cerrada de materiales.
+const COMPOUND_COLORS=new Set(['AZUL MARINO','VERDE MILITAR','VERDE AGUA','ROSA VIEJO','ROSA PALO','GRIS TOPO','GRIS PERLA','BLANCO HUESO','MARRON CHOCOLATE','MARRÓN CHOCOLATE','NATURAL CLARO','NATURAL OSCURO','NEGRO MATE','NEGRO BRILLO','BEIGE CLARO','BEIGE OSCURO','AZUL FRANCIA','AZUL PETROLEO','AZUL PETRÓLEO','VERDE BOTELLA','VERDE OLIVA','ROJO BORDO','ROJO BORDÓ']);
+function materialAndColor(name){
+ const value=normalized(name);
+ const words=value.split(' ').filter(Boolean);
+ if(words.length<=1)return {material:'PU',color:value};
+ if(COMPOUND_COLORS.has(value))return {material:'PU',color:value};
+ // Para materiales nuevos como REPTIL, GAMUZA, etc., no hay lista fija.
+ return {material:words[0],color:words.slice(1).join(' ')};
+}
+function updateColorFilter(){
+ const selected=colorFilter.value;
+ const names=new Map();
+ for(const x of products.filter(national))for(const name of availableColors(x)){
+   const key=normalized(name);
+   if(key&&!names.has(key))names.set(key,materialAndColor(name));
+ }
+ colorFilter.replaceChildren();
+ const mobile=window.matchMedia('(max-width:768px)').matches;
+ const add=(value,label)=>{const option=document.createElement('option');option.value=value;option.textContent=label;colorFilter.append(option)};
+ add('',mobile?'COLORES':'TODOS');
+ if(mobile)add('__todos_colores__','TODOS');
+ const entries=[...names.entries()].sort((a,b)=>{
+   const ma=a[1].material,mb=b[1].material;
+   if(ma!==mb){if(ma==='PU')return -1;if(mb==='PU')return 1;return ma.localeCompare(mb,'es',{sensitivity:'base'});}
+   return a[1].color.localeCompare(b[1].color,'es',{sensitivity:'base'});
+ });
+ for(const [key,{material,color}] of entries)add(key,material+' '+color);
+ colorFilter.value=names.has(selected)?selected:'';
+}
+// El orden configurado desde ELEGIR ORDEN DE VISTA es la prioridad.
+// OFERTAS es un filtro, no una categoría que pueda desplazar artículos.
+const offerCategory=x=>/^OFERTAS?(?: NACIONAL| IMPORTADO| IMPORTADAS| JENBACH)?$/.test(categoryOf(x));
+const codeCompare=(a,b)=>String(a.code||'').replace(/\s+\d+%\s*OFF.*$/i,'').localeCompare(String(b.code||'').replace(/\s+\d+%\s*OFF.*$/i,''),'es',{numeric:true});
+const lineRank={national:0,imported:1,jenbach:2};
+const orderedName=x=>lineGroup(x)==='national'?(newSeason(x)?'NUEVA TEMPORADA':'LÍNEA NACIONAL'):categoryOf(x);
+function savedPosition(name){return categoryOrder.findIndex(v=>normalized(v)===normalized(name));}
+function fallbackPosition(x){
+ const group=lineGroup(x);
+ const base=group==='national'?'LÍNEA NACIONAL':group==='imported'?'CARTERAS IMPORTADAS':'BILLETERAS JENBACH';
+ const pos=savedPosition(base);
+ return pos>=0?pos+0.5:categoryOrder.length+lineRank[group];
+}
+function normalPosition(x){const pos=savedPosition(orderedName(x));return pos>=0?pos:fallbackPosition(x);}
+function render(){root.replaceChildren();const q=search.value.trim().toLocaleLowerCase('es'),f=filter.value,c=colorFilter.value;
+ const matches=products.filter(x=>(q ? true : matchesCategory(x,f))&&(!c||(national(x)&&availableColors(x).some(name=>normalized(name)===c)))&&[x.code,x.description,x.line,x.category,...(x.colors||[])].join(' ').toLocaleLowerCase('es').includes(q));
+ // Para una oferta sin categoría de origen en MASTER, usar la posición de
+ // su artículo vecino por código dentro de la misma línea. No crear bloque OFERTAS.
+ const positions=new Map();
+ for(const x of matches){
+   if(!offerCategory(x)){positions.set(x,normalPosition(x));continue;}
+   const peers=products.filter(y=>lineGroup(y)===lineGroup(x)&&!offerCategory(y));
+   // Buscar el vecino numérico inmediato (el anterior, o el siguiente).
+   const before=peers.filter(y=>codeCompare(y,x)<=0).sort((a,b)=>codeCompare(b,a))[0];
+   const after=peers.filter(y=>codeCompare(y,x)>0).sort(codeCompare)[0];
+   const nearest=before||after;
+   positions.set(x,nearest?normalPosition(nearest):fallbackPosition(x));
+ }
+ matches.sort((a,b)=>{
+   if(f==='offers')return lineRank[lineGroup(a)]-lineRank[lineGroup(b)]||codeCompare(a,b);
+   const pa=positions.get(a),pb=positions.get(b);
+   return pa-pb||codeCompare(a,b);
+ });
+ if(!matches.length){root.append(el('p','empty','No se encontraron artículos.'));return}let previous='';for(const x of matches){const group=f==='offers'?(lineGroup(x)==='national'?'LÍNEA NACIONAL':lineGroup(x)==='imported'?'LÍNEA IMPORTADA':'LÍNEA JENBACH'):(national(x)&&newSeason(x)?'NUEVA TEMPORADA':(national(x)?'LÍNEA NACIONAL':offerCategory(x)?(lineGroup(x)==='jenbach'?'LÍNEA JENBACH':'LÍNEA IMPORTADA'):categoryOf(x)));if(group!==previous){root.append(el('h2','group',group));previous=group}const article=el('article','item');const visual=el('div','visual');const img=el('img','photo');img.src=x.image||'';img.alt='Artículo '+x.code;img.loading='lazy';img.decoding='async';visual.append(img);
+const buy=el('button','gc-buy','COMPRAR');buy.type='button';buy.setAttribute('aria-label','Comprar artículo '+x.code);buy.addEventListener('click',()=>gcOpenProduct(x));visual.append(buy);article.append(visual);const details=el('div','details');{const isJenbach=jenbach(x);const logo=el('img',isJenbach?'jenbach-logo':'gc-product-logo');logo.src=isJenbach?'/jenbach-logo-blanco.png':'/goodcompany-logo-transparente-blanco.png';logo.alt=isJenbach?'Jenbach':'Good Company';logo.loading='lazy';details.append(logo);details.classList.add('has-product-logo');if(isJenbach)details.classList.add('has-jenbach-logo')}details.append(el('div','line',x.line||x.category||''),el('h3','code',x.code),el('p','desc',(x.description||'Sin descripción').replace(/\s*Medidas\s*$/i,'').trim()));if(x.offerPrices?.normal&&x.offerPrices?.discounted){const promo=el('div','offer-pricing');promo.append(el('div','offer-tag','OFERTA'));const old=el('div','old-price');old.append(el('span','','Precio normal: '));const oldAmount=el('s','old-price-amount',formatMoney(x.offerPrices.normal));old.append(oldAmount,el('span','iva-note','+ IVA'));promo.append(old);const sale=el('div','sale-price');sale.append(el('span','sale-label','Precio con descuento: '));amountWithIva(sale,x.offerPrices.discounted,'sale-amount');promo.append(sale);details.append(promo)}else if(x.price){const normal=el('div','price');amountWithIva(normal,x.price,'normal-amount');details.append(normal)}const dims=x.measurements||{};const measure=[dims.alto,dims.ancho,dims.profundidad].filter(Boolean).map(v=>v.replace(/\s*cm/i,'')).join(' × ');if(measure)details.append(el('div','measure','Medidas ('+[['Alto',dims.alto],['Ancho',dims.ancho],['Profundidad',dims.profundidad]].filter(p=>p[1]).map(p=>p[0]+' '+p[1]).join(', ')+')'));details.append(el('div','subtitle','COLORES DISPONIBLES'));const colors=el('div','colors');const colorData=(x.colorImages&&x.colorImages.length?x.colorImages:(x.colors||[]).map(name=>({name,image:null})));for(const c of colorData){const swatch=el('div','swatch');if(c.image){const colorImage=el('img','swatch-image');colorImage.src=c.image;colorImage.alt='';colorImage.loading='lazy';colorImage.onerror=()=>{colorImage.remove();swatch.classList.add('swatch-fallback')};swatch.append(colorImage)}else swatch.classList.add('swatch-fallback');swatch.append(el('span','swatch-label',c.name));if(national(x))gcPilotColor(swatch,c,x,img,colors);colors.append(swatch)}details.append(colors);article.append(details);root.append(article)}}
+colorFilter.addEventListener('change',()=>{if(colorFilter.value==='__todos_colores__')colorFilter.value='';render();window.scrollTo({top:0,behavior:'instant'});});search.addEventListener('input',render);filter.addEventListener('change',()=>{if(filter.value==='__todos_categoria__')filter.value='all';render();window.scrollTo({top:0,behavior:'instant'});});
+async function load(){
+ refresh.disabled=true;
+ status.textContent='Consultando último stock publicado…';
+ try{
+  const response=await fetch('/api/stock',{cache:'no-store'});
+  if(!response.ok)throw Error('No se pudo consultar el catálogo publicado');
+  const data=await response.json();products=data.products||[];
+  if(!products.length)throw Error('El catálogo todavía no fue publicado');
+  const time=data.updatedAt?new Date(data.updatedAt).toLocaleString('es-AR',{timeZone:'America/Argentina/Buenos_Aires'}):'sin fecha';
+  try{const r=await fetch('/category-order.json?v='+Date.now(),{cache:'no-store'});if(r.ok){const c=await r.json();categoryOrder=Array.isArray(c.order)?c.order:[]}}catch(e){}
+  updateCategories();updateColorFilter();
+  status.textContent=`${products.length} artículos disponibles`; 
+  render();
+ }catch(e){status.textContent='No se pudo consultar el último stock publicado: '+e.message;if(!products.length)root.replaceChildren()}
+ finally{refresh.disabled=false}
+}
+load();setInterval(()=>{if(!refresh.disabled)load()},5*60*1000);
 
-    toast.textContent = mensaje;
-    toast.classList.add('show');
+// Botón lupa exclusivo de móvil; escritorio usa lupa dentro del buscador.
+const searchToggle=document.querySelector('#search-toggle');
+if(searchToggle)searchToggle.addEventListener('click',()=>{
+ const opened=document.body.classList.toggle('mobile-search-open');
+ searchToggle.setAttribute('aria-expanded',String(opened));
+ if(opened)search.focus();
+});
 
-    clearTimeout(window.__gcToastTimer);
-    window.__gcToastTimer = setTimeout(() => {
-        toast.classList.remove('show');
-    }, duracion);
+
+
+
+/* GOOD COMPANY - Etapa 1: carrito local, sin envíos ni cambios en stock. */
+const GC_CART_KEY='gc-carrito-prueba-v1';
+let gcCart=[];
+try{const saved=JSON.parse(localStorage.getItem(GC_CART_KEY)||'[]');if(Array.isArray(saved))gcCart=saved.filter(i=>i&&typeof i.code==='string'&&typeof i.color==='string'&&Number.isInteger(i.qty)&&i.qty>0)}catch(_){}
+const gcModal=document.querySelector('#gc-product-modal');
+const gcCartModal=document.querySelector('#gc-cart-modal');
+const gcCartCount=document.querySelector('#gc-cart-count');
+const gcCartList=document.querySelector('#gc-cart-list');
+const gcMoney=n=>new Intl.NumberFormat('es-AR',{style:'currency',currency:'ARS',maximumFractionDigits:0}).format(n);
+function gcPrice(p){const raw=p.offerPrices?.discounted||p.price||'';const digits=String(raw).replace(/[^\d]/g,'');return Number(digits)||0}
+function gcStore(){try{localStorage.setItem(GC_CART_KEY,JSON.stringify(gcCart))}catch(_){}gcUpdateBadge()}
+function gcUpdateBadge(){const count=gcCart.reduce((s,i)=>s+i.qty,0);gcCartCount.textContent=String(count);document.querySelector('#gc-cart-button').setAttribute('aria-label','Ver pedido, '+count+' unidades')}
+function gcColors(p){const raw=p.colorImages?.length?p.colorImages.map(c=>c.name):(p.colors||[]).map(c=>typeof c==='string'?c:c?.name||c?.color);return [...new Set(raw.map(x=>String(x||'').trim()).filter(Boolean))]}
+function gcOpenProduct(p){
+ const box=document.querySelector('#gc-product-content');box.replaceChildren();
+ box.append(el('h2','','Artículo '+p.code),el('p','gc-muted',p.description||''));
+ const price=gcPrice(p);box.append(el('p','gc-unit-price',price?gcMoney(price)+' + IVA':'Precio a confirmar'));
+ const colors=gcColors(p);const selected=new Map();
+ if(!colors.length){box.append(el('p','gc-muted','Este artículo no tiene colores publicados.'));return gcModal.showModal()}
+ for(const color of colors){
+  const line=el('div','gc-quantity-row'),name=el('span','gc-cart-color-swatch swatch'),controls=el('div','gc-stepper');
+  const colorData=(p.colorImages||[]).find(c=>String(c?.name||'').trim()===color);
+  if(colorData?.image){
+   const image=el('img','swatch-image');image.src=colorData.image;image.alt='';image.onerror=()=>{image.remove();name.classList.add('swatch-fallback')};name.append(image);
+  }else{name.classList.add('swatch-fallback')}
+  name.append(el('span','swatch-label',color));
+  const minus=el('button','','−'),amount=el('span','gc-quantity','0'),plus=el('button','','+');
+  minus.type=plus.type='button';minus.setAttribute('aria-label','Quitar una unidad de '+color);plus.setAttribute('aria-label','Agregar una unidad de '+color);
+  const change=delta=>{const n=Math.max(0,(selected.get(color)||0)+delta);selected.set(color,n);amount.textContent=String(n);gcUpdateSelection()};
+  minus.onclick=()=>change(-1);plus.onclick=()=>change(1);controls.append(minus,amount,plus);line.append(name,controls);box.append(line)
+ }
+ const summary=el('p','gc-selection-total'),add=el('button','gc-add','AGREGAR AL PEDIDO');add.type='button';
+ function gcUpdateSelection(){const n=[...selected.values()].reduce((a,b)=>a+b,0);summary.textContent=n+' unidades · '+(price?gcMoney(n*price)+' + IVA':'Precio a confirmar');add.disabled=n===0}
+ add.onclick=()=>{for(const [color,qty] of selected){if(!qty)continue;const code=String(p.code);const existing=gcCart.find(i=>i.code===code&&i.color===color);if(existing){existing.qty+=qty;existing.price=price;existing.description=p.description||''}else gcCart.push({code,color,qty,price,description:p.description||''})}gcStore();gcModal.close();gcShowCart()};
+ box.append(summary,add);gcUpdateSelection();gcModal.showModal()
+}
+function gcShowCart(){gcCartList.replaceChildren();if(!gcCart.length){gcCartList.append(el('p','gc-muted','Todavía no agregaste artículos.'))}
+ for(const item of gcCart){const row=el('div','gc-cart-row'),info=el('div','gc-cart-info');info.append(el('strong','','Art. '+item.code+' · '+item.color),el('span','gc-muted',item.price?gcMoney(item.price)+' c/u + IVA':'Precio a confirmar'));
+ const controls=el('div','gc-stepper'),minus=el('button','','−'),qty=el('span','gc-quantity',String(item.qty)),plus=el('button','','+');minus.type=plus.type='button';minus.onclick=()=>{item.qty--;if(item.qty===0)gcCart=gcCart.filter(x=>x!==item);gcStore();gcShowCart()};plus.onclick=()=>{item.qty++;gcStore();gcShowCart()};controls.append(minus,qty,plus);row.append(info,controls);gcCartList.append(row)}
+ const units=gcCart.reduce((s,i)=>s+i.qty,0),total=gcCart.reduce((s,i)=>s+i.qty*i.price,0);
+ document.querySelector('#gc-cart-summary').textContent=units+' unidades · '+gcMoney(total)+' + IVA';document.querySelector('#gc-cart-cancel').disabled=!gcCart.length;document.querySelector('#gc-cart-whatsapp').disabled=!gcCart.length;if(!gcCartModal.open)gcCartModal.showModal()
+}
+document.querySelector('#gc-cart-button').addEventListener('click',gcShowCart);
+document.querySelector('#gc-product-close').addEventListener('click',()=>gcModal.close());
+document.querySelector('#gc-cart-close').addEventListener('click',()=>gcCartModal.close());
+document.querySelector('#gc-cart-continue').addEventListener('click',()=>gcCartModal.close());
+gcUpdateBadge();
+
+// Etapa 2: anulación segura. El botón de WhatsApp permanece deshabilitado
+// hasta disponer de un destino configurable y validado por superusuario.
+const gcCancelModal=document.querySelector('#gc-cancel-modal');
+document.querySelector('#gc-cart-cancel').addEventListener('click',()=>{
+ if(!gcCart.length)return;
+ gcCancelModal.showModal();
+});
+document.querySelector('#gc-cancel-back').addEventListener('click',()=>gcCancelModal.close());
+document.querySelector('#gc-cancel-yes').addEventListener('click',()=>{
+ gcCancelModal.close();
+ gcCart=[];gcStore();
+ gcCartModal.close();
+});
+
+
+/* GOOD COMPANY - Envío de pedidos: destino directo o mayorista. */
+const gcDestinationModal=document.querySelector('#gc-destination-modal');
+const gcSentModal=document.querySelector('#gc-sent-modal');
+const gcDirectButton=document.querySelector('#gc-send-direct');
+const gcDirectStatus=document.querySelector('#gc-direct-status');
+let gcSalesNumber='';
+let gcSalesLoading=null;
+async function gcLoadSalesNumber(){
+ if(gcSalesLoading)return gcSalesLoading;
+ gcSalesLoading=(async()=>{
+  try{
+   const response=await fetch('https://site--good-company--67kh6wphfl9d.code.run/api/public/stock-pedidos-config',{cache:'no-store'});
+   if(!response.ok)throw Error('No se pudo consultar el número de ventas');
+   const data=await response.json();
+   const number=String(data.whatsapp||'').replace(/\D/g,'');
+   if(!data.success||!/^549\d{10}$/.test(number))throw Error('El número de ventas todavía no está configurado');
+   gcSalesNumber=number;gcDirectButton.disabled=false;gcDirectStatus.textContent='Disponible para clientes registrados.';
+  }catch(e){gcSalesNumber='';gcDirectButton.disabled=true;gcDirectStatus.textContent=e.message+'. Podés enviar a tu mayorista.';}
+  finally{gcSalesLoading=null;}
+ })();return gcSalesLoading;
+}
+function gcOrderText(customer){
+ const units=gcCart.reduce((sum,i)=>sum+i.qty,0);
+ const total=gcCart.reduce((sum,i)=>sum+i.qty*i.price,0);
+ const now=new Date();
+ const date=now.toLocaleDateString('es-AR',{day:'2-digit',month:'2-digit',year:'numeric'});
+ const time=now.toLocaleTimeString('es-AR',{hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:false});
+ const orderId='GC-'+String(now.getFullYear()).slice(-2)+String(now.getMonth()+1).padStart(2,'0')+String(now.getDate()).padStart(2,'0')+'-'+String(now.getHours()).padStart(2,'0')+String(now.getMinutes()).padStart(2,'0')+String(now.getSeconds()).padStart(2,'0');
+ const lines=['*PEDIDO - GOOD COMPANY*','*Fecha:* '+date,'*Hora:* '+time,'*Pedido:* '+orderId];
+ if(customer){lines.push('','*CLIENTE:* '+customer.name);}
+ lines.push('','Artículos:');
+ for(const item of gcCart){
+  lines.push('• Art. '+item.code+' - '+item.color+' - '+item.qty+' unidad'+(item.qty===1?'':'es')+(item.price?' - '+gcMoney(item.price)+' c/u':''));
+ }
+ lines.push('','*TOTAL: '+units+' unidades · '+gcMoney(total)+' + IVA*');
+ return lines.join('\n');
+}
+function gcIsDesktop(){return !/Android|iPhone|iPad|iPod/i.test(navigator.userAgent)}
+function gcShowSentConfirmation(){
+ gcDestinationModal.close();gcCartModal.close();gcSentModal.showModal();
+}
+document.querySelector('#gc-cart-whatsapp').addEventListener('click',()=>{
+ if(!gcCart.length)return;
+ gcCartModal.close();gcDestinationModal.showModal();gcLoadSalesNumber();
+});
+function gcReturnToCart(){gcDestinationModal.close();gcShowCart()}
+document.querySelector('#gc-destination-close').addEventListener('click',gcReturnToCart);
+document.querySelector('#gc-destination-back').addEventListener('click',gcReturnToCart);
+let gcSendingDirect=false;
+gcDirectButton.addEventListener('click',()=>{
+ if(!gcCart.length||!gcSalesNumber||gcSendingDirect)return;
+ gcSendingDirect=true;setTimeout(()=>{gcSendingDirect=false},1500);
+ const url=(gcIsDesktop()?'https://web.whatsapp.com/send?phone=':'https://wa.me/')+gcSalesNumber+(gcIsDesktop()?'&text=':'?text=')+encodeURIComponent(gcOrderText());
+ // Mantener el catálogo abierto: nunca usar location.href como respaldo.
+ // En móvil, abrir wa.me en otra pestaña permite volver a esta confirmación.
+ if(!gcIsDesktop()){
+  const link=document.createElement('a');
+  link.href=url;
+  link.target='_blank';
+  link.rel='noopener noreferrer';
+  document.body.append(link);
+  link.click();
+  link.remove();
+  gcShowSentConfirmation();
+  return;
+ }
+ // PC: una sola pestaña reutilizable, sin fallback que duplique WhatsApp.
+ const win=window.open(url,'gc_whatsapp_goodcompany');
+ if(!win){
+  gcSendingDirect=false;
+  gcDirectStatus.textContent='El navegador bloqueó WhatsApp. Permití ventanas emergentes e intentá nuevamente.';
+  return;
+ }
+ try{win.focus()}catch(_){}
+ gcShowSentConfirmation();
+});
+const gcCustomerName=document.querySelector('#gc-customer-name');
+const gcCustomerError=document.querySelector('#gc-customer-error');
+try{gcCustomerName.value=localStorage.getItem('gc-customer-name')||''}catch(_){}
+gcCustomerName.addEventListener('input',()=>{gcCustomerError.hidden=true});
+let gcSendingWholesale=false;
+document.querySelector('#gc-send-wholesale').addEventListener('click',async()=>{
+ if(!gcCart.length||gcSendingWholesale)return;
+ const name=gcCustomerName.value.trim().replace(/\s+/g,' ');
+ if(!name){gcCustomerError.hidden=false;gcCustomerName.focus();return}
+ gcCustomerError.hidden=true;
+ try{localStorage.setItem('gc-customer-name',name)}catch(_){}
+ gcSendingWholesale=true;setTimeout(()=>{gcSendingWholesale=false},1500);
+ const message=gcOrderText({name});
+ // Web Share abre el selector del dispositivo; el usuario elige WhatsApp y el contacto.
+ if(navigator.share){
+  try{await navigator.share({text:message});gcShowSentConfirmation();return}
+  catch(e){if(e.name==='AbortError')return;}
+ }
+ // En equipos sin Web Share, WhatsApp abre la selección de conversación.
+ const url=(gcIsDesktop()?'https://web.whatsapp.com/send?text=':'https://api.whatsapp.com/send?text=')+encodeURIComponent(message);
+ const win=window.open(url,'_blank','noopener,noreferrer');
+ if(!win){window.location.href=url;return;}
+ gcShowSentConfirmation();
+});
+document.querySelector('#gc-sent-no').addEventListener('click',()=>{gcSentModal.close();gcShowCart()});
+document.querySelector('#gc-sent-yes').addEventListener('click',()=>{
+ gcCart=[];gcStore();gcSentModal.close();
+});
+
+// Piloto 1409: selección local, sin alterar catálogo ni carrito.
+function gcPilotColor(swatch,c,x,img,colors){
+ const name=normalized(c.name).replace(/^PU | PU$/g,'');
+ if(!['NEGRO','BEIGE','CAMEL','CEMENTO','CRUDO','MARFIL','MENTA','MOSTAZA','TOMATE','VISON','SUELA'].includes(name))return;
+ swatch.setAttribute('role','button');swatch.tabIndex=0;swatch.setAttribute('aria-pressed','false');swatch.style.cursor='pointer';
+ const choose=async()=>{
+  const token=String(Number(img.dataset.previewToken||0)+1);img.dataset.previewToken=token;
+  const current=()=>img.isConnected&&img.dataset.previewToken===token;
+  let message=colors.parentElement.querySelector('.gc-preview-status');
+  if(!message){message=el('p','gc-preview-status');message.setAttribute('role','status');colors.after(message)}
+  message.textContent='Cargando vista previa…';
+  let url=x.image;
+  try{
+   if(name!=='NEGRO'){
+    const r=String(x.code).trim()==='1409'?await fetch('/api/color-preview?code='+encodeURIComponent(x.code)+'&color='+encodeURIComponent(name)+'&v=3',{cache:'no-store'}):new Response(await gcDemoVariant(x,name),{headers:{'content-type':'image/webp'}});
+    if(!r.ok)throw Error(await r.text());
+    if(!(r.headers.get('content-type')||'').startsWith('image/'))throw Error('Respuesta no válida');
+    url=URL.createObjectURL(await r.blob());
+   }
+   const test=new Image();test.src=url;await test.decode();
+   if(!current())return;
+   const old=img.dataset.previewObjectUrl;img.src=url;
+   img.dataset.previewObjectUrl=url.startsWith('blob:')?url:'';
+   if(old)URL.revokeObjectURL(old);
+   for(const b of colors.children){b.setAttribute('aria-pressed',String(b===swatch));b.style.outline=b===swatch?'2px solid #fff':''}
+   message.textContent=name==='NEGRO'?'':'Vista previa de color aproximado';
+  }catch(e){if(current()){const old=img.dataset.previewObjectUrl;img.src=x.image;img.dataset.previewObjectUrl='';if(old)URL.revokeObjectURL(old);for(const b of colors.children){b.setAttribute('aria-pressed','false');b.style.outline=''}message.textContent='Vista previa no disponible: '+e.message;}}
+  finally{if(url?.startsWith('blob:')&&img.dataset.previewObjectUrl!==url)URL.revokeObjectURL(url)}
+ };
+ swatch.addEventListener('click',choose);swatch.addEventListener('keydown',e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();choose()}});
 }
 
-
-// ============================================================
-// NOTIFICACIONES WINDOWS — GOOD COMPANY
-// IMPORTANTE: no usamos new Notification() en APP.JS.
-// El único aviso visual de Windows lo genera public/sw.js mediante Web Push.
-// ============================================================
-// Se registra el Service Worker y, si Windows/Edge ya dio permiso,
-// se mantiene la suscripción push automáticamente.
-// ============================================================
-
-let gcRegistroServiceWorkerPromise = null;
-
-function registrarServiceWorkerGoodCompany(){
-    if(!('serviceWorker' in navigator)){
-        console.warn('⚠️ Este navegador no dispone de Service Worker.');
-        return Promise.resolve(null);
-    }
-
-    if(!gcRegistroServiceWorkerPromise){
-        gcRegistroServiceWorkerPromise =
-            navigator.serviceWorker.register(
-                '/sw.js?gc=1',
-                { scope: '/' }
-            )
-            .then(async registro => {
-                console.log(
-                    '🔔 GOOD COMPANY — Service Worker registrado:',
-                    registro.scope
-                );
-
-                // Pedimos al navegador que compruebe si hay una versión nueva.
-                try{
-                    await registro.update();
-                }catch(_){}
-
-                return registro;
-            })
-            .catch(error => {
-                console.error(
-                    '❌ GOOD COMPANY — NO SE PUDO REGISTRAR /sw.js:',
-                    error
-                );
-                return null;
-            });
-    }
-
-    return gcRegistroServiceWorkerPromise;
+// Demostración: cálculo local, sin alterar las fotos originales ni el stock.
+const gcDemoPalette={BEIGE:[158,149,121],CAMEL:[135,116,63],CEMENTO:[166,163,127],CRUDO:[192,189,165],MARFIL:[210,210,194],MENTA:[183,183,145],MOSTAZA:[144,111,43],TOMATE:[94,46,48],VISON:[88,79,63],SUELA:[150,92,53]};
+const gcDemoCache=new Map();
+async function gcDemoVariant(x,name){
+ const key=JSON.stringify([x.code,x.image,name]);if(gcDemoCache.has(key))return gcDemoCache.get(key);
+ const target=gcDemoPalette[name];if(!target)throw Error('Color sin muestra');
+ const response=await fetch('/api/color-source?code='+encodeURIComponent(x.code)+'&color='+encodeURIComponent(name)+'&image='+encodeURIComponent(x.image));
+ if(!response.ok)throw Error(await response.text());
+ const bitmap=await createImageBitmap(await response.blob());
+ const canvas=document.createElement('canvas');const scale=Math.min(1,1200/Math.max(bitmap.width,bitmap.height));canvas.width=Math.max(1,Math.round(bitmap.width*scale));canvas.height=Math.max(1,Math.round(bitmap.height*scale));const ctx=canvas.getContext('2d',{willReadFrequently:true});ctx.drawImage(bitmap,0,0,canvas.width,canvas.height);bitmap.close();
+ const w=canvas.width,h=canvas.height,data=ctx.getImageData(0,0,w,h),a=data.data;const lum=(r,g,b)=>.2126*r+.7152*g+.0722*b;const clamp=(v)=>Math.max(0,Math.min(1,v));
+ let white=0,border=0,dark=0;const hist=new Uint32Array(256);
+ for(let y=0;y<h;y++)for(let z=0;z<w;z++){const i=4*(y*w+z),r=a[i],g=a[i+1],b=a[i+2],l=lum(r,g,b),c=Math.max(r,g,b)-Math.min(r,g,b);if(y< h*.04||y>=h*.96||z<w*.04||z>=w*.96){border++;if(l>230&&c<22)white++;}if(l<95&&c<30){hist[Math.round(l)]++;dark++;}}
+ if(white/border<.92||dark/(w*h)<.025)throw Error('Foto no apta para demostración automática');
+ let mid=0,n=0;while(mid<255&&(n+=hist[mid])<dark/2)mid++;
+ gcRecolorPixels(a,w,h,target,mid);
+ ctx.putImageData(data,0,0);const blob=await new Promise(resolve=>canvas.toBlob(resolve,'image/webp',.92));if(!blob)throw Error('No se pudo generar imagen');gcDemoCache.set(key,blob);if(gcDemoCache.size>40)gcDemoCache.delete(gcDemoCache.keys().next().value);return blob;
 }
 
-async function inicializarNotificacionesWindows(){
-
-    try{
-        // IMPORTANTE:
-        // El Service Worker se registra SIEMPRE, independientemente
-        // de que PushManager o el permiso de notificaciones estén listos.
-        const registro =
-            await registrarServiceWorkerGoodCompany();
-
-        if(!registro){
-            return;
-        }
-
-        if(!('PushManager' in window)){
-            console.warn(
-                '⚠️ Este navegador no soporta PushManager.'
-            );
-            return;
-        }
-
-        if(!('Notification' in window)){
-            console.warn(
-                '⚠️ Este navegador no dispone de Notification API.'
-            );
-            return;
-        }
-
-        if(Notification.permission === 'denied'){
-            console.warn(
-                '⚠️ Las notificaciones de Good Company están bloqueadas en Edge.'
-            );
-            return;
-        }
-
-        if(Notification.permission === 'default'){
-            // No pedimos permiso automáticamente al cargar.
-            // Edge puede exigir una acción del usuario.
-            console.log(
-                'ℹ️ GOOD COMPANY — permiso de notificaciones todavía no concedido.'
-            );
-            return;
-        }
-
-        // Primero comprobamos el permiso REAL del usuario en USUARIOS.
-        // Solo PAGOS=SI puede quedar suscripto a estos avisos.
-        const respuestaPermisos = await fetch(
-            '/api/notificaciones/permisos',
-            {
-                method:'GET',
-                cache:'no-store',
-                credentials:'same-origin'
-            }
-        );
-
-        if(!respuestaPermisos.ok){
-            console.warn('⚠️ GOOD COMPANY — no se pudieron consultar los permisos de notificaciones.');
-            return;
-        }
-
-        const permisos = await respuestaPermisos.json();
-
-        if(!permisos.puedeRecibirPagos){
-            // Si esta PC ya tenía una suscripción anterior, la damos de baja
-            // para que un cambio de usuario no deje avisos de PAGOS.
-            if(Notification.permission === 'granted'){
-                const existente = await registro.pushManager.getSubscription();
-                if(existente){
-                    try{
-                        await fetch('/api/notificaciones/desuscribir',{
-                            method:'POST',
-                            credentials:'same-origin',
-                            headers:{'Content-Type':'application/json'},
-                            body:JSON.stringify({endpoint:existente.endpoint})
-                        });
-                    }catch(_){}
-                }
-            }
-            console.log('ℹ️ GOOD COMPANY — usuario sin permiso PAGOS; no se activa Web Push.');
-            return;
-        }
-
-        if(Notification.permission === 'granted'){
-            await suscribirPushGoodCompany(registro);
-        }
-
-    }catch(error){
-        console.error(
-            '❌ ERROR INICIALIZANDO NOTIFICACIONES GOOD COMPANY:',
-            error
-        );
-    }
+// Protect narrow specular details, not broad highlights on the material.
+function gcRecolorPixels(a,w,h,target,mid){
+ const clamp=v=>Math.max(0,Math.min(1,v));
+ const smooth=v=>{v=clamp(v);return v*v*(3-2*v)};
+ const n=w*h,L=new Float32Array(n),C=new Float32Array(n),P=new Float32Array(n);
+ for(let j=0;j<n;j++){const i=j*4,r=a[i],g=a[i+1],b=a[i+2];L[j]=.2126*r+.7152*g+.0722*b;C[j]=Math.max(r,g,b)-Math.min(r,g,b);}
+ const radius=Math.max(2,Math.round(Math.min(w,h)/180));
+ for(let y=radius;y<h-radius;y++)for(let x=radius;x<w-radius;x++){
+  const j=y*w+x,l=L[j];if(l<65||l>242)continue;
+  const cross=Math.min((L[j-radius]+L[j+radius])/2,(L[j-radius*w]+L[j+radius*w])/2);
+  const peak=smooth((l-cross-18)/48)*smooth((l-65)/75);
+  const warm=smooth((a[j*4]-a[j*4+2]-18)/35)*smooth((l-65)/55);
+  P[j]=Math.max(peak,warm*.8);
+ }
+ const light=(target[0]+target[1]+target[2])/3;
+ for(let y=0;y<h;y++)for(let x=0;x<w;x++){
+  const j=y*w+x,i=j*4,l=L[j],c=C[j];
+  let metal=P[j];
+  // Slightly protect the immediate edges of shiny details.
+  if(x>0&&x<w-1&&y>0&&y<h-1)metal=Math.max(metal,.48*Math.max(P[j-1],P[j+1],P[j-w],P[j+w]));
+  const m=(1-smooth((l-165)/67))*clamp((65-c)/35)*(1-metal);
+  const d=l-mid;
+  const tone=d<0?d*(.85+light/230):d/(1+d/65);
+  // Light materials need stronger relative shadows, not a flat RGB offset.
+  const strength=smooth((light-125)/65);
+  const ratio=Math.pow((l+9)/(mid+9),.82);
+  const shade=d<0?Math.max(.20,ratio):1+Math.min(.22,(ratio-1)*.22);
+  for(let k=0;k<3;k++){
+   const legacy=target[k]+tone;
+   const adaptive=target[k]*shade;
+   const value=legacy*(1-strength)+adaptive*strength;
+   a[i+k]=Math.round(a[i+k]*(1-m)+Math.max(0,Math.min(255,value))*m);
+  }
+ }
 }
-
-async function suscribirPushGoodCompany(registro){
-
-    try{
-        const respuestaKey =
-            await fetch(
-                '/api/notificaciones/vapid-public-key',
-                {
-                    method:'GET',
-                    cache:'no-store',
-                    credentials:'same-origin'
-                }
-            );
-
-        if(!respuestaKey.ok){
-            const textoError =
-                await respuestaKey.text().catch(()=>'');
-
-            throw new Error(
-                `VAPID HTTP ${respuestaKey.status}: ${textoError.slice(0,200)}`
-            );
-        }
-
-        const datos =
-            await respuestaKey.json();
-
-        const publicKey =
-            datos.publicKey;
-
-        if(!publicKey){
-            throw new Error(
-                'Clave pública VAPID vacía.'
-            );
-        }
-
-        let subscription =
-            await registro.pushManager.getSubscription();
-
-        if(!subscription){
-
-            subscription =
-                await registro.pushManager.subscribe({
-                    userVisibleOnly:true,
-                    applicationServerKey:
-                        base64UrlToUint8Array(
-                            publicKey
-                        )
-                });
-
-        }
-
-        const respuesta =
-            await fetch(
-                '/api/notificaciones/suscribir',
-                {
-                    method:'POST',
-                    credentials:'same-origin',
-                    headers:{
-                        'Content-Type':
-                            'application/json'
-                    },
-                    body:JSON.stringify({
-                        subscription:
-                            subscription.toJSON
-                                ? subscription.toJSON()
-                                : subscription
-                    })
-                }
-            );
-
-        if(!respuesta.ok){
-
-            const error =
-                await respuesta.json()
-                    .catch(()=>({}));
-
-            throw new Error(
-                error.error ||
-                `No se pudo guardar la suscripción. HTTP ${respuesta.status}`
-            );
-
-        }
-
-        console.log(
-            '🟢 GOOD COMPANY — WEB PUSH SUSCRIPTO.'
-        );
-
-        return subscription;
-
-    }catch(error){
-
-        console.error(
-            '❌ GOOD COMPANY — ERROR SUSCRIBIENDO WEB PUSH:',
-            error
-        );
-
-        return null;
-    }
-}
-
-// Intento de registro inmediato.
-// Esto no depende de DOMContentLoaded y permite que el SW
-// quede instalado aunque la página todavía no haya terminado de cargar.
-if(document.readyState === 'loading'){
-    registrarServiceWorkerGoodCompany();
-}else{
-    registrarServiceWorkerGoodCompany();
-}
-
-function base64UrlToUint8Array(base64UrlData){
-    const padding =
-        '='.repeat(
-            (4 - base64UrlData.length % 4) % 4
-        );
-
-    const base64 =
-        (
-            base64UrlData +
-            padding
-        )
-        .replace(/-/g,'+')
-        .replace(/_/g,'/');
-
-    const rawData =
-        atob(base64);
-
-    return Uint8Array.from(
-        [...rawData].map(
-            char => char.charCodeAt(0)
-        )
-    );
-}
-
-
-// ======================================================
-// GOOD COMPANY - APP.JS
-// ======================================================
-//
-// WEB
-//   ↓
-// APP.JS
-//   ↓
-// NODE.JS
-//   ↓
-// GOOGLE SHEETS
-//
-// SIN SUPABASE
-// SIN EXCEL
-//
-// ======================================================
-
-
-document.addEventListener(
-    'DOMContentLoaded',
-    async () => {
-
-        console.log(
-            '🚀 GOOD COMPANY - APP INICIADA'
-        );
-
-        configurarEventos();
-
-        // Registrar notificaciones sin bloquear el arranque de INDEX.
-        inicializarNotificacionesWindows();
-
-        await cargarTalleres();
-
-    }
-);
-
-
-// ======================================================
-// VARIABLES GLOBALES
-// ======================================================
-
-let coloresCache = [];
-
-let articulosCache = [];
-
-// Reserva seleccionada desde TAREAS para cargar en REGISTRAR SALIDA.
-let reservaSeleccionada = null;
-
-
-// ======================================================
-// CONFIGURAR EVENTOS
-// ======================================================
-
-function configurarEventos() {
-
-    // ==================================================
-    // SELECTOR DE TALLER
-    // ==================================================
-
-    const selectTaller =
-        document.getElementById(
-            'select-taller'
-        );
-
-
-    if (selectTaller) {
-
-        selectTaller.addEventListener(
-            'change',
-            async function () {
-
-                const tallerId =
-                    this.value;
-
-
-                console.log(
-                    '🏭 Taller seleccionado:',
-                    tallerId
-                );
-
-
-                const seccion =
-                    document.getElementById(
-                        'seccion-operaciones'
-                    );
-
-
-                if (!tallerId) {
-
-                    limpiarPendientes();
-
-                    limpiarFormularioEgreso();
-                    await cargarReservasProduccion('');
-
-
-                    if (seccion) {
-
-                        seccion.classList.add(
-                            'hidden'
-                        );
-
-                    }
-
-                    return;
-
-                }
-
-
-                if (seccion) {
-
-                    seccion.classList.remove(
-                        'hidden'
-                    );
-
-                }
-
-
-                limpiarPendientes();
-
-
-                await Promise.all([
-                    cargarColores(),
-                    cargarArticulos()
-                ]);
-
-
-                await cargarPendientes(
-                    tallerId
-                );
-
-                await cargarReservasProduccion(tallerId);
-
-
-                const articulo =
-                    document.querySelector(
-                        '.input-articulo'
-                    );
-
-
-                if (articulo) {
-
-                    articulo.focus();
-
-                }
-
-            }
-        );
-
-    }
-
-
-    // ==================================================
-    // BOTÓN AGREGAR SALE
-    // ==================================================
-
-    const btnAgregar =
-        document.getElementById(
-            'btn-agregar-entrega'
-        );
-
-
-    if (btnAgregar) {
-
-        btnAgregar.addEventListener(
-            'click',
-            async function (event) {
-
-                event.preventDefault();
-
-                await registrarEgreso();
-
-            }
-        );
-
-    }
-
-
-    // ==================================================
-    // BOTÓN GUARDAR
-    // ==================================================
-
-    const btnGuardar =
-        document.getElementById(
-            'btn-guardar'
-        );
-
-
-    if (btnGuardar) {
-
-        btnGuardar.addEventListener(
-            'click',
-            async function (event) {
-
-                event.preventDefault();
-
-
-                if (
-                    typeof registrarMovimiento ===
-                    'function'
-                ) {
-
-                    await registrarMovimiento();
-
-                }
-
-            }
-        );
-
-    }
-
-
-    configurarEnter();
-
-}
-
-
-// ======================================================
-// CARGAR TALLERES
-// ======================================================
-
-async function cargarTalleres() {
-
-    const select =
-        document.getElementById(
-            'select-taller'
-        );
-
-
-    if (!select) {
-
-        console.error(
-            '❌ No existe #select-taller'
-        );
-
-        return;
-
-    }
-
-
-    try {
-
-        select.innerHTML =
-            `
-            <option value="">
-                -- Seleccionar taller --
-            </option>
-            `;
-
-
-        console.log(
-            '📡 Consultando /api/talleres...'
-        );
-
-
-        const respuesta =
-            await fetch(
-                '/api/talleres',
-                {
-                    method: 'GET',
-                    cache: 'no-store'
-                }
-            );
-
-
-        if (!respuesta.ok) {
-
-            const texto =
-                await respuesta.text();
-
-
-            console.error(
-                'Respuesta del servidor:',
-                texto
-            );
-
-
-            throw new Error(
-                'No se pudieron cargar los talleres.'
-            );
-
-        }
-
-
-const talleres =
-    await respuesta.json();
-
-
-// ==================================================
-// ORDEN ALFABÉTICO DE TALLERES
-// ==================================================
-
-talleres.sort(
-    (a, b) =>
-        String(a.nombre || '').localeCompare(
-            String(b.nombre || ''),
-            'es',
-            {
-                sensitivity: 'base'
-            }
-        )
-);
-
-
-console.log(
-    '✅ Talleres recibidos:',
-    talleres
-);
-
-        select.innerHTML =
-            `
-            <option value="">
-                -- Seleccionar taller --
-            </option>
-            `;
-
-
-        talleres.forEach(
-            taller => {
-
-                if (
-                    taller.activo === false
-                ) {
-
-                    return;
-
-                }
-
-
-                const option =
-                    document.createElement(
-                        'option'
-                    );
-
-
-                option.value =
-                    taller.id;
-
-
-                option.textContent =
-                    taller.nombre;
-
-
-                select.appendChild(
-                    option
-                );
-
-            }
-        );
-
-
-        console.log(
-            `✅ ${talleres.length} talleres cargados`
-        );
-
-
-    } catch (error) {
-
-        console.error(
-            '❌ ERROR CARGANDO TALLERES:',
-            error
-        );
-
-
-        select.innerHTML =
-            `
-            <option value="">
-                ❌ Error cargando talleres
-            </option>
-            `;
-
-    }
-
-}
-
-
-// ======================================================
-// CARGAR ARTÍCULOS
-// ======================================================
-
-async function cargarArticulos() {
-
-    try {
-
-        const respuesta =
-            await fetch(
-                '/api/articulos',
-                {
-                    method: 'GET',
-                    cache: 'no-store'
-                }
-            );
-
-
-        if (!respuesta.ok) {
-
-            throw new Error(
-                'No se pudieron cargar los artículos.'
-            );
-
-        }
-
-
-        const datos =
-            await respuesta.json();
-
-
-        articulosCache =
-            Array.isArray(datos)
-                ? datos
-                : [];
-
-
-        console.log(
-            '📦 Artículos cargados:',
-            articulosCache.length
-        );
-
-
-    } catch (error) {
-
-        console.error(
-            '❌ ERROR CARGANDO ARTÍCULOS:',
-            error
-        );
-
-
-        articulosCache = [];
-
-    }
-
-}
-
-
-// ======================================================
-// CARGAR COLORES
-// ======================================================
-
-async function cargarColores() {
-
-    try {
-
-        const respuesta =
-            await fetch(
-                '/api/colores',
-                {
-                    method: 'GET',
-                    cache: 'no-store'
-                }
-            );
-
-
-        if (!respuesta.ok) {
-
-            throw new Error(
-                'No se pudieron cargar los colores.'
-            );
-
-        }
-
-
-        const datos =
-            await respuesta.json();
-
-
-        coloresCache =
-            Array.isArray(datos)
-                ? datos
-                : [];
-
-
-        console.log(
-            '🎨 Colores cargados:',
-            coloresCache.length
-        );
-
-
-        actualizarSelectoresColor();
-
-
-    } catch (error) {
-
-        console.error(
-            '❌ ERROR CARGANDO COLORES:',
-            error
-        );
-
-    }
-
-}
-
-
-// ======================================================
-// ACTUALIZAR SELECTORES DE COLOR
-// ======================================================
-
-function actualizarSelectoresColor() {
-
-    const selects =
-        document.querySelectorAll(
-            '.select-color'
-        );
-
-
-    selects.forEach(
-        select => {
-
-            llenarSelectColor(
-                select
-            );
-
-        }
-    );
-
-}
-
-
-// ======================================================
-// LLENAR SELECT COLOR
-// ======================================================
-
-function llenarSelectColor(
-    select
-) {
-
-    const valorActual =
-        select.value;
-
-
-    select.innerHTML =
-        `
-        <option value="">
-            -- Seleccionar color --
-        </option>
-        `;
-
-
-    coloresCache
-        .filter(
-            color =>
-                color.activo !== false
-        )
-        .forEach(
-            color => {
-
-                const option =
-                    document.createElement(
-                        'option'
-                    );
-
-
-                option.value =
-                    color.nombre;
-
-
-                option.textContent =
-                    color.nombre;
-
-
-                select.appendChild(
-                    option
-                );
-
-            }
-        );
-
-
-    if (valorActual) {
-
-        select.value =
-            valorActual;
-
-    }
-
-}
-
-
-// ======================================================
-// CARGAR PENDIENTES
-// ======================================================
-//
-// AHORA CARGA:
-//
-// PENDIENTES
-// REPARACIONES
-// MUESTRAS
-//
-// EN TRES TABLAS SEPARADAS.
-//
-
-async function cargarPendientes(
-    tallerId
-) {
-
-    const tablaPendientes =
-        document.getElementById(
-            'tabla-pendientes'
-        );
-
-
-    const tablaReparaciones =
-        document.getElementById(
-            'tabla-reparaciones'
-        );
-
-
-    const tablaMuestras =
-        document.getElementById(
-            'tabla-muestras'
-        );
-
-
-    if (
-        !tablaPendientes ||
-        !tablaReparaciones ||
-        !tablaMuestras
-    ) {
-
-        console.error(
-            '❌ No se encontraron las tres tablas de mercadería.'
-        );
-
-        return;
-
-    }
-
-
-    // ==================================================
-    // MENSAJE DE CARGA
-    // ==================================================
-
-    const mensajeCarga =
-        `
-        <tr>
-
-            <td
-                colspan="5"
-                class="p-5 text-center text-slate-400 font-bold"
-            >
-                ⏳ Cargando...
-            </td>
-
-        </tr>
-        `;
-
-
-    tablaPendientes.innerHTML =
-        mensajeCarga;
-
-
-    tablaReparaciones.innerHTML =
-        mensajeCarga;
-
-
-    tablaMuestras.innerHTML =
-        mensajeCarga;
-
-
-    try {
-
-        const respuesta =
-            await fetch(
-                `/api/talleres/${encodeURIComponent(tallerId)}/pendientes`,
-                {
-                    method: 'GET',
-                    cache: 'no-store'
-                }
-            );
-
-
-        if (!respuesta.ok) {
-
-            let mensaje =
-                'No se pudieron cargar los pendientes.';
-
-
-            try {
-
-                const error =
-                    await respuesta.json();
-
-
-                mensaje =
-                    error.error ||
-                    mensaje;
-
-
-            } catch (_) {}
-
-
-            throw new Error(
-                mensaje
-            );
-
-        }
-
-
-        const resultado =
-            await respuesta.json();
-
-
-        const pendientes =
-            Array.isArray(
-                resultado.pendientes
-            )
-                ? resultado.pendientes
-                : [];
-
-
-        const reparaciones =
-            Array.isArray(
-                resultado.reparaciones
-            )
-                ? resultado.reparaciones
-                : [];
-
-
-        const muestras =
-            Array.isArray(
-                resultado.muestras
-            )
-                ? resultado.muestras
-                : [];
-
-
-        console.log(
-            '📦 PENDIENTES:',
-            pendientes
-        );
-
-
-        console.log(
-            '🔧 REPARACIONES:',
-            reparaciones
-        );
-
-
-        console.log(
-            '🏷️ MUESTRAS:',
-            muestras
-        );
-
-
-        // ==================================================
-        // SUMAR CANTIDADES
-        // ==================================================
-
-        const totalPendientes =
-            sumarCantidades(
-                pendientes
-            );
-
-
-        const totalReparaciones =
-            sumarCantidades(
-                reparaciones
-            );
-
-
-        const totalMuestras =
-            sumarCantidades(
-                muestras
-            );
-
-
-        // ==================================================
-        // MOSTRAR TOTALES
-        // ==================================================
-
-        const elementoPendientes =
-            document.getElementById(
-                'total-pendientes'
-            );
-
-
-        const elementoReparaciones =
-            document.getElementById(
-                'total-reparaciones'
-            );
-
-
-        const elementoMuestras =
-            document.getElementById(
-                'total-muestras'
-            );
-
-
-        if (elementoPendientes) {
-
-            elementoPendientes.textContent =
-                totalPendientes;
-
-        }
-
-
-        if (elementoReparaciones) {
-
-            elementoReparaciones.textContent =
-                totalReparaciones;
-
-        }
-
-
-        if (elementoMuestras) {
-
-            elementoMuestras.textContent =
-                totalMuestras;
-
-        }
-
-
-        // ==================================================
-        // RENDERIZAR CADA TABLA
-        // ==================================================
-
-        renderizarTablaMercaderia(
-            tablaPendientes,
-            pendientes,
-            false,
-            'Sin pendientes'
-        );
-
-
-        renderizarTablaMercaderia(
-            tablaReparaciones,
-            reparaciones,
-            true,
-            'Sin reparaciones'
-        );
-
-
-        renderizarTablaMercaderia(
-            tablaMuestras,
-            muestras,
-            false,
-            'Sin muestras'
-        );
-
-
-    } catch (error) {
-
-        console.error(
-            '❌ ERROR CARGANDO PENDIENTES:',
-            error
-        );
-
-
-        const mensajeError =
-            `
-            <tr>
-
-                <td
-                    colspan="5"
-                    class="p-5 text-center text-red-400 font-bold"
-                >
-                    ❌ ${escapeHtml(
-                        error.message
-                    )}
-                </td>
-
-            </tr>
-            `;
-
-
-        tablaPendientes.innerHTML =
-            mensajeError;
-
-
-        tablaReparaciones.innerHTML =
-            mensajeError;
-
-
-        tablaMuestras.innerHTML =
-            mensajeError;
-
-    }
-
-}
-
-
-// ======================================================
-// SUMAR CANTIDADES
-// ======================================================
-
-function sumarCantidades(
-    lista
-) {
-
-    if (
-        !Array.isArray(
-            lista
-        )
-    ) {
-
-        return 0;
-
-    }
-
-
-    return lista.reduce(
-        (
-            total,
-            item
-        ) => {
-
-            return (
-                total +
-                (
-                    Number(
-                        item?.cantidad_pendiente
-                    ) || 0
-                )
-            );
-
-        },
-        0
-    );
-
-}
-
-
-// ======================================================
-// RENDERIZAR TABLA MERCADERÍA
-// ======================================================
-
-function renderizarTablaMercaderia(
-    tabla,
-    lista,
-    esReparacion,
-    mensajeVacio
-) {
-
-    tabla.innerHTML =
-        '';
-
-
-    // ==================================================
-    // SIN DATOS
-    // ==================================================
-
-    if (
-        !Array.isArray(lista) ||
-        lista.length === 0
-    ) {
-
-        tabla.innerHTML =
-            `
-            <tr>
-
-                <td
-                    colspan="5"
-                    class="p-5 text-center text-slate-500 font-bold"
-                >
-                    ${mensajeVacio}
-                </td>
-
-            </tr>
-            `;
-
-        return;
-
-    }
-
-
-    // ==================================================
-    // DATOS
-    // ==================================================
-
-    lista.forEach(
-        item => {
-
-            const codigoVisible =
-                obtenerCodigoArticulo(
-                    item
-                );
-
-
-            const fechaSalida =
-                formatearFecha(
-                    item.fecha_salida
-                );
-
-
-            const tr =
-                document.createElement(
-                    'tr'
-                );
-
-
-            tr.className =
-                'border-b border-slate-700 hover:bg-slate-800 transition';
-
-
-            tr.innerHTML =
-                `
-                <td
-                    class="px-2 py-2 text-left font-bold text-slate-100"
-                >
-                    ${escapeHtml(
-                        codigoVisible
-                    )}
-                </td>
-
-
-                <td
-                    class="px-2 py-2 text-center font-black text-white"
-                >
-                    ${escapeHtml(
-                        item.cantidad_pendiente
-                    )}
-                </td>
-
-
-                <td
-                    class="px-2 py-2 text-left font-semibold text-slate-300 uppercase"
-                >
-                    ${escapeHtml(
-                        item.color
-                    )}
-                </td>
-
-
-                <td
-                    class="px-2 py-2 text-center font-medium text-slate-400"
-                >
-                    ${escapeHtml(
-                        fechaSalida
-                    )}
-                </td>
-
-
-                <td
-                    class="px-2 py-2 text-center"
-                >
-
-                    <button
-                        type="button"
-                        class="btn-ingresar"
-                    >
-                        📥 INGRESAR
-                    </button>
-
-                </td>
-                `;
-
-
-            const boton =
-                tr.querySelector(
-                    '.btn-ingresar'
-                );
-
-
-            if (boton) {
-
-                boton.addEventListener(
-                    'click',
-                    async () => {
-
-                        await ingresarPendiente(
-                            item,
-                            esReparacion
-                        );
-
-                    }
-                );
-
-            }
-
-
-            tabla.appendChild(
-                tr
-            );
-
-        }
-    );
-
-}
-
-
-// ======================================================
-// OBTENER CÓDIGO DEL ARTÍCULO
-// ======================================================
-
-function obtenerCodigoArticulo(
-    item
-) {
-
-    const codigoDirecto =
-        item?.codigo ||
-        item?.articulo_codigo;
-
-
-    if (
-        codigoDirecto !== undefined &&
-        codigoDirecto !== null &&
-        String(
-            codigoDirecto
-        ).trim() !== ''
-    ) {
-
-        return String(
-            codigoDirecto
-        ).trim();
-
-    }
-
-
-    const encontrado =
-        articulosCache.find(
-            articulo =>
-                String(
-                    articulo.id
-                ) ===
-                String(
-                    item?.articulo_id
-                )
-        );
-
-
-    if (encontrado) {
-
-        return (
-            encontrado.codigo ||
-            encontrado.id ||
-            ''
-        );
-
-    }
-
-
-    return '';
-
-}
-
-
-// ======================================================
-// INGRESAR MERCADERÍA PENDIENTE
-// ======================================================
-
-async function ingresarPendiente(
-    pendiente,
-    esReparacion
-) {
-
-    try {
-
-        if (!pendiente) {
-
-            return;
-
-        }
-
-
-        const codigo =
-            obtenerCodigoArticulo(
-                pendiente
-            );
-
-
-        const cantidadPendiente =
-            Number(
-                pendiente.cantidad_pendiente
-            ) || 0;
-
-
-        const color =
-            String(
-                pendiente.color ||
-                ''
-            )
-            .trim()
-            .toUpperCase();
-
-
-        const fecha =
-            formatearFecha(
-                pendiente.fecha_salida
-            );
-
-
-        if (
-            cantidadPendiente <= 0
-        ) {
-
-            alert(
-                '❌ No queda cantidad pendiente.'
-            );
-
-            return;
-
-        }
-
-
-        // ==================================================
-        // PREGUNTAR CANTIDAD
-        // ==================================================
-
-        let cantidad;
-
-        // MUESTRA: siempre es 1 unidad. No se pregunta cantidad.
-        if (
-            color === 'MUESTRA'
-        ) {
-
-            cantidad = 1;
-
-        } else {
-
-            // PENDIENTE NORMAL o REPARACIÓN:
-            // se pregunta cuántas unidades ingresaron.
-            const cantidadInput =
-                prompt(
-                    `ARTÍCULO: ${codigo}\n` +
-                    `COLOR: ${color}\n` +
-                    `SALIDA: ${fecha}\n\n` +
-                    `PENDIENTE: ${cantidadPendiente}\n\n` +
-                    `¿CUÁNTAS UNIDADES TRAJO?`,
-                    cantidadPendiente
-                );
-
-            if (
-                cantidadInput === null
-            ) {
-                return;
-            }
-
-            cantidad = Number(cantidadInput);
-        }
-
-
-        if (
-            !Number.isInteger(
-                cantidad
-            ) ||
-            cantidad <= 0 ||
-            cantidad >
-                cantidadPendiente
-        ) {
-
-            alert(
-                '❌ Cantidad inválida.'
-            );
-
-            return;
-
-        }
-
-
-        // ==================================================
-        // CONFIRMAR NORMAL / REPARACIÓN
-        // ==================================================
-
-        let esReparacionFinal =
-            Boolean(
-                esReparacion
-            );
-
-        let esSinArmarFinal = false;
-
-
-        if (
-            !esReparacion &&
-            color !== 'MUESTRA'
-        ) {
-
-            const esNormal =
-                confirm(
-                    `ARTÍCULO ${codigo}\n\n` +
-                    `¿Las ${cantidad} unidades son NORMALES?\n\n` +
-                    `ACEPTAR = NORMAL\n` +
-                    `CANCELAR = SIN ARMAR`
-                );
-
-            // En pendientes normales:
-            // ACEPTAR = NORMAL
-            // CANCELAR = SIN ARMAR
-            esReparacionFinal = false;
-            esSinArmarFinal = !esNormal;
-        }
-
-
-        // ==================================================
-        // TALLER
-        // ==================================================
-
-        const tallerSelect =
-            document.getElementById(
-                'select-taller'
-            );
-
-
-        const tallerId =
-            tallerSelect?.value;
-
-
-        if (!tallerId) {
-
-            throw new Error(
-                'No hay taller seleccionado.'
-            );
-
-        }
-
-
-        // ==================================================
-        // BOTONES
-        // ==================================================
-
-        const botones =
-            document.querySelectorAll(
-                '.btn-ingresar'
-            );
-
-
-        botones.forEach(
-            boton => {
-
-                boton.disabled =
-                    true;
-
-            }
-        );
-
-
-        // ==================================================
-        // ENTRADA
-        // ==================================================
-
-        const respuesta =
-            await fetch(
-                `/api/talleres/${encodeURIComponent(tallerId)}/entradas`,
-                {
-                    method: 'POST',
-
-                    headers: {
-                        'Content-Type':
-                            'application/json'
-                    },
-
-                    body:
-                        JSON.stringify({
-
-                            articulo:
-                                codigo,
-
-                            cantidad:
-                                cantidad,
-
-                            color:
-                                color,
-
-                            reparacion:
-                                esReparacionFinal
-                                    ? 'SI'
-                                    : 'NO',
-
-                            sin_armar:
-                                esSinArmarFinal
-                                    ? 'SI'
-                                    : 'NO',
-
-                            muestra:
-                                color ===
-                                'MUESTRA'
-                                    ? 'SI'
-                                    : 'NO'
-
-                        })
-                }
-            );
-
-
-        let resultado =
-            {};
-
-
-        try {
-
-            resultado =
-                await respuesta.json();
-
-        } catch (_) {}
-
-
-        if (
-            !respuesta.ok
-        ) {
-
-            throw new Error(
-                resultado.error ||
-                'No se pudo registrar el ingreso.'
-            );
-
-        }
-
-
-        console.log(
-            '✅ INGRESO REGISTRADO:',
-            resultado
-        );
-
-
-        mostrarToast(
-            '✅ INGRESO REGISTRADO CORRECTAMENTE',
-            2000
-        );
-
-
-        await cargarPendientes(
-            tallerId
-        );
-
-
-    } catch (error) {
-
-        console.error(
-            '❌ ERROR AL INGRESAR PENDIENTE:',
-            error
-        );
-
-
-        alert(
-            '❌ ERROR:\n\n' +
-            error.message
-        );
-
-
-    } finally {
-
-        const botones =
-            document.querySelectorAll(
-                '.btn-ingresar'
-            );
-
-
-        botones.forEach(
-            boton => {
-
-                boton.disabled =
-                    false;
-
-            }
-        );
-
-    }
-
-}
-
-
-// ======================================================
-// RESERVAS DE PRODUCCIÓN — TAREAS
-// ======================================================
-
-let tareasReservadasCache=[];
-let tareasReservadasPromesa=null;
-
-async function cargarTareasReservadas(){
-    if(tareasReservadasPromesa)return tareasReservadasPromesa;
-
-    tareasReservadasPromesa=(async()=>{
-        try{
-            const respuesta=await fetch('/api/tareas',{cache:'no-store'});
-            const datos=await respuesta.json();
-
-            if(!respuesta.ok){
-                throw new Error(datos.error||'No se pudieron cargar las tareas.');
-            }
-
-            tareasReservadasCache=Array.isArray(datos.tareas)
-                ? datos.tareas
-                : [];
-
-            return tareasReservadasCache;
-        }catch(error){
-            console.error('❌ ERROR LEYENDO TAREAS:',error);
-            tareasReservadasCache=[];
-            return [];
-        }finally{
-            tareasReservadasPromesa=null;
-        }
-    })();
-
-    return tareasReservadasPromesa;
-}
-
-function fechaReservaMostrar(valor) {
-
-    const s = String(valor || '').trim();
-
-    if (/^\d{4}-\d{2}-\d{2}$/.test(s)) {
-        const [y,m,d] = s.split('-');
-        return `${d}/${m}/${y}`;
-    }
-
-    return formatearFecha(s);
-}
-
-function obtenerNombreTallerSeleccionado() {
-
-    const select = document.getElementById('select-taller');
-
-    return (
-        select?.options[select.selectedIndex]?.text || ''
-    ).trim();
-}
-
-function cantidadColoresReserva(tarea) {
-
-    if (
-        Array.isArray(tarea?.colores) &&
-        tarea.colores.length
-    ) {
-        return tarea.colores
-            .map(x => ({
-                color: String(x?.color || '').trim().toUpperCase(),
-                cantidad: Number(x?.cantidad) || 0
-            }))
-            .filter(x => x.color && x.cantidad > 0);
-    }
-
-    const color = String(tarea?.color || '').trim().toUpperCase();
-    const cantidad = Number(tarea?.cantidad) || 0;
-
-    return color && cantidad > 0
-        ? [{ color, cantidad }]
-        : [];
-}
-
-async function cargarReservasProduccion(tallerId) {
-
-    const contenedor = document.getElementById('seccion-reservas-produccion');
-    const lista = document.getElementById('lista-reservas-produccion');
-    const contador = document.getElementById('reservas-contador');
-    const subtitulo = document.getElementById('reservas-subtitulo');
-
-    if (!contenedor || !lista) return;
-
-    reservaSeleccionada = null;
-
-    if (!tallerId) {
-        contenedor.classList.add('hidden');
-        lista.innerHTML = '';
-        if (contador) contador.textContent = '0';
-        return;
-    }
-
-    const taller = obtenerNombreTallerSeleccionado();
-    if (subtitulo) subtitulo.textContent = taller || 'Taller seleccionado';
-
-    const reservas = [];
-    const tareas = await cargarTareasReservadas();
-
-    tareas.forEach(tarea => {
-
-        if (!tarea || tarea.origen === 'HISTORIAL') return;
-
-        // IMPORTANTE: una producción PENDIENTE todavía no existe para INDEX.
-        // Solo una tarea COMPLETA puede generar reservas visibles aquí.
-        if (String(tarea.estado || '').trim().toUpperCase() !== 'COMPLETO') return;
-
-        // RESERVAS y DISPONIBLES representan la TAREA, no el desglose interno
-        // de TAREAS_COLORES. Por eso cada artículo genera UNA sola fila y
-        // conserva: cantidad de la tarea + color base de la tarea + fecha.
-        const cantidadTarea = Number(tarea.cantidad) || 0;
-        const colorBase = String(tarea.color || '').trim().toUpperCase();
-        const articulos = Array.isArray(tarea.articulos) ? tarea.articulos : [];
-
-        articulos.forEach((articulo, indiceArticulo) => {
-
-            if (!articulo || articulo.fechaSalida) return;
-
-            if (
-                String(articulo.taller || '').trim().toUpperCase() !==
-                String(taller || '').trim().toUpperCase()
-            ) return;
-
-            reservas.push({
-                tareaId: String(tarea.id),
-                idArticuloTarea: String(articulo.id || ''),
-                indiceArticulo,
-                articulo: String(articulo.articulo || '').trim(),
-                cantidad: cantidadTarea,
-                color: colorBase,
-                fechaProduccion: tarea.fecha || '',
-                fechaSalida: ''
-            });
-        });
-    });
-
-    reservas.sort((a,b) => {
-        const fa = String(a.fechaProduccion || '');
-        const fb = String(b.fechaProduccion || '');
-        return fa.localeCompare(fb) || a.articulo.localeCompare(b.articulo, 'es', {numeric:true});
-    });
-
-    contador.textContent = String(reservas.length);
-
-    if (!reservas.length) {
-        contenedor.classList.remove('hidden');
-        lista.innerHTML = `
-            <div class="px-4 py-4 text-center text-xs text-slate-500 font-bold">
-                No hay reservas pendientes para ${escapeHtml(taller)}.
-            </div>
-        `;
-        return;
-    }
-
-    contenedor.classList.remove('hidden');
-
-    lista.innerHTML = reservas.map((r, i) => `
-        <div class="reserva-row">
-            <div class="reserva-art">${escapeHtml(r.articulo)}</div>
-            <div class="text-center font-black text-white">${r.cantidad}</div>
-            <div class="font-bold text-slate-200">${escapeHtml(r.color)}</div>
-            <div class="reserva-fecha">${escapeHtml(fechaReservaMostrar(r.fechaProduccion))}</div>
-            <button
-                type="button"
-                class="reserva-add"
-                data-reserva-index="${i}"
-            >
-                ➕ AGREGAR
-            </button>
-        </div>
-    `).join('');
-
-    lista.querySelectorAll('.reserva-add').forEach((boton, i) => {
-        boton.addEventListener('click', () => agregarReservaAFormulario(reservas[i]));
-    });
-}
-
-function agregarReservaAFormulario(reserva) {
-
-    if (!reserva) return;
-
-    const articulo = document.querySelector('.input-articulo');
-    const cantidad = document.querySelector('.input-cantidad');
-    const color = document.querySelector('.select-color');
-    const reparacion = document.querySelector('.select-reparacion');
-
-    if (!articulo || !cantidad || !color || !reparacion) {
-        alert('❌ No encontré el formulario REGISTRAR SALIDA.');
-        return;
-    }
-
-    articulo.value = reserva.articulo;
-    cantidad.value = String(reserva.cantidad);
-    color.value = reserva.color;
-    reparacion.value = 'NO';
-
-    reservaSeleccionada = { ...reserva };
-
-    document.getElementById('form-egreso')?.scrollIntoView({
-        behavior: 'smooth',
-        block: 'center'
-    });
-
-    articulo.focus();
-
-    console.log('📦 RESERVA CARGADA EN EGRESO:', reservaSeleccionada);
-}
-
-async function marcarReservaComoEntregada(reserva, fechaSalida, movimientoId, taller){
-    if(!reserva||!reserva.idArticuloTarea)return false;
-
-    try{
-        const respuesta=await fetch(
-            `/api/tareas/articulos/${encodeURIComponent(reserva.idArticuloTarea)}`,
-            {
-                method:'PUT',
-                headers:{'Content-Type':'application/json'},
-                body:JSON.stringify({
-                    // Al retirar una reserva o un disponible,
-                    // guardamos también el TALLER que realizó la salida.
-                    taller:String(taller||'').trim().toUpperCase(),
-                    fechaSalida,
-                    movimientoId:String(movimientoId||'')
-                })
-            }
-        );
-
-        const data=await respuesta.json().catch(()=>({}));
-        if(!respuesta.ok){
-            throw new Error(data.error||'No se pudo actualizar el artículo de TAREAS.');
-        }
-
-        tareasReservadasCache=[];
-        tareasReservadasPromesa=null;
-        return true;
-
-    }catch(error){
-        console.error('❌ ERROR ACTUALIZANDO TAREA ARTÍCULO:',error);
-        return false;
-    }
-}
-
-function fechaHoyTareas() {
-
-    const ahora = new Date();
-
-    return `${ahora.getFullYear()}-${String(ahora.getMonth()+1).padStart(2,'0')}-${String(ahora.getDate()).padStart(2,'0')}`;
-}
-
-// ======================================================
-// MODAL CONFIRMAR SALIDA
-// ======================================================
-
-function mostrarConfirmacionSalida(
-    nombreTaller,
-    codigo,
-    cantidad,
-    color,
-    reparacion
-) {
-    return new Promise(resolve => {
-
-        const anterior = document.getElementById('gc-modal-salida');
-        if (anterior) anterior.remove();
-
-        const overlay = document.createElement('div');
-        overlay.id = 'gc-modal-salida';
-        overlay.className = 'gc-salida-overlay';
-
-        const LOGO =
-            'https://raw.githubusercontent.com/serper-1981/LOGOS/main/LOGO%20TRANSPARENTE%20BLANCO.png';
-
-        function esc(v) {
-            return String(v ?? '')
-                .replace(/&/g, '&amp;')
-                .replace(/</g, '&lt;')
-                .replace(/>/g, '&gt;')
-                .replace(/"/g, '&quot;')
-                .replace(/'/g, '&#039;');
-        }
-
-        overlay.innerHTML = `
-            <div class="gc-salida-modal" role="dialog" aria-modal="true" aria-labelledby="gc-salida-titulo">
-
-                <div class="gc-salida-brand">
-                    <img src="${LOGO}" alt="GOOD COMPANY">
-                    <button type="button" class="gc-salida-close" id="gc-salida-cerrar" aria-label="Cerrar">×</button>
-                </div>
-
-                <div class="gc-salida-head">
-                    <div class="gc-salida-head-icon">⇥</div>
-                    <div>
-                        <div class="gc-salida-title" id="gc-salida-titulo">REGISTRAR SALIDA</div>
-                        <div class="gc-salida-subtitle">Confirmá los datos de la salida antes de registrar.</div>
-                    </div>
-                </div>
-
-                <div class="gc-salida-body">
-
-                    <div class="gc-salida-taller">
-                        <span class="gc-salida-taller-icon">♟</span>
-                        <span class="gc-salida-label">TALLER:</span>
-                        <span class="gc-salida-value">${esc(nombreTaller)}</span>
-                    </div>
-
-                    <div class="gc-salida-info">
-                        <div class="gc-salida-row">
-                            <span class="gc-salida-row-icon">◇</span>
-                            <span class="gc-salida-row-label">ARTÍCULO</span>
-                            <strong>${esc(codigo)}</strong>
-                        </div>
-                        <div class="gc-salida-row">
-                            <span class="gc-salida-row-icon">⊕</span>
-                            <span class="gc-salida-row-label">CANTIDAD</span>
-                            <strong>${esc(cantidad)}</strong>
-                        </div>
-                        <div class="gc-salida-row">
-                            <span class="gc-salida-row-icon">♣</span>
-                            <span class="gc-salida-row-label">COLOR</span>
-                            <strong>${esc(color)}</strong>
-                        </div>
-                        <div class="gc-salida-row">
-                            <span class="gc-salida-row-icon">⚒</span>
-                            <span class="gc-salida-row-label">REPARACIÓN</span>
-                            <strong>${reparacion ? 'SI' : 'NO'}</strong>
-                        </div>
-                    </div>
-
-                    <div class="gc-salida-question">
-                        <span class="gc-salida-question-icon">?</span>
-                        <span>¿Confirmar la salida?</span>
-                    </div>
-
-                </div>
-
-                <div class="gc-salida-actions">
-                    <button type="button" class="gc-salida-btn gc-salida-cancel" id="gc-salida-cancelar">
-                        <span>×</span> CANCELAR
-                    </button>
-                    <button type="button" class="gc-salida-btn gc-salida-confirm" id="gc-salida-confirmar">
-                        <span>✓</span> CONFIRMAR SALIDA
-                    </button>
-                </div>
-
-                <div class="gc-salida-tip">
-                    ⓘ &nbsp; Atajo de teclado: &nbsp;
-                    <b>Enter</b> = Confirmar &nbsp; | &nbsp; <b>Esc</b> = Cancelar
-                </div>
-
-            </div>
-        `;
-
-        document.body.appendChild(overlay);
-
-        const confirmar = overlay.querySelector('#gc-salida-confirmar');
-        const cancelar = overlay.querySelector('#gc-salida-cancelar');
-        const cerrar = overlay.querySelector('#gc-salida-cerrar');
-        let terminado = false;
-
-        function finalizar(valor) {
-            if (terminado) return;
-            terminado = true;
-            document.removeEventListener('keydown', manejarTeclado, true);
-            overlay.remove();
-            resolve(valor);
-        }
-
-        function manejarTeclado(event) {
-            if (event.key === 'Escape') {
-                event.preventDefault();
-                finalizar(false);
-                return;
-            }
-
-            if (event.key === 'Enter') {
-                event.preventDefault();
-                finalizar(true);
-            }
-        }
-
-        confirmar?.addEventListener('click', () => finalizar(true));
-        cancelar?.addEventListener('click', () => finalizar(false));
-        cerrar?.addEventListener('click', () => finalizar(false));
-
-        document.addEventListener('keydown', manejarTeclado, true);
-
-        requestAnimationFrame(() => {
-            confirmar?.focus();
-        });
-    });
-}
-
-// ======================================================
-// REGISTRAR EGRESO / SALE
-// ======================================================
-
-async function registrarEgreso() {
-
-    console.log(
-        '➕ AGREGAR - registrando SALE...'
-    );
-
-
-    // ==================================================
-    // TALLER
-    // ==================================================
-
-    const tallerSelect =
-        document.getElementById(
-            'select-taller'
-        );
-
-
-    const tallerId =
-        tallerSelect?.value;
-
-
-    if (!tallerId) {
-
-        alert(
-            '❌ Primero seleccioná un taller.'
-        );
-
-        return;
-
-    }
-
-
-    // ==================================================
-    // CAMPOS
-    // ==================================================
-
-    const articuloInput =
-        document.querySelector(
-            '.input-articulo'
-        );
-
-
-    const cantidadInput =
-        document.querySelector(
-            '.input-cantidad'
-        );
-
-
-    const colorSelect =
-        document.querySelector(
-            '.select-color'
-        );
-
-
-    const reparacionSelect =
-        document.querySelector(
-            '.select-reparacion'
-        );
-
-
-    if (
-        !articuloInput ||
-        !cantidadInput ||
-        !colorSelect ||
-        !reparacionSelect
-    ) {
-
-        alert(
-            '❌ No se encontraron los campos de carga.'
-        );
-
-        return;
-
-    }
-
-
-    // ==================================================
-    // DATOS
-    // ==================================================
-
-    const codigo =
-        articuloInput.value
-            .trim()
-            .toUpperCase();
-
-
-    const cantidadRaw =
-        cantidadInput.value.trim();
-
-
-    const cantidad =
-        Number(
-            cantidadRaw
-        );
-
-
-    const color =
-        colorSelect.value
-            .trim()
-            .toUpperCase();
-
-
-    const reparacion =
-        reparacionSelect.value
-            .trim()
-            .toUpperCase() ===
-        'SI';
-
-
-    // ==================================================
-    // VALIDACIONES
-    // ==================================================
-
-    if (!codigo) {
-
-        alert(
-            '⚠️ Ingresá el código del artículo.'
-        );
-
-        articuloInput.focus();
-
-        return;
-
-    }
-
-
-    if (
-        !cantidadRaw ||
-        !Number.isInteger(
-            cantidad
-        ) ||
-        cantidad <= 0
-    ) {
-
-        alert(
-            '⚠️ Ingresá una cantidad válida mayor a 0.'
-        );
-
-        cantidadInput.focus();
-
-        return;
-
-    }
-
-
-    if (!color) {
-
-        alert(
-            '❌ Seleccioná un color.'
-        );
-
-        colorSelect.focus();
-
-        return;
-
-    }
-
-
-    if (
-        reparacion &&
-        color === 'MUESTRA'
-    ) {
-
-        alert(
-            '❌ Un artículo no puede ser REPARACIÓN y MUESTRA al mismo tiempo.'
-        );
-
-        return;
-
-    }
-
-
-    // ==================================================
-    // NOMBRE DEL TALLER
-    // ==================================================
-
-    const nombreTaller =
-        tallerSelect
-            .options[
-                tallerSelect.selectedIndex
-            ]?.text || '';
-
-
-    // ==================================================
-    // CONFIRMAR CON CARTEL GOOD COMPANY
-    // ==================================================
-
-    const confirmar =
-        await mostrarConfirmacionSalida(
-            nombreTaller,
-            codigo,
-            cantidad,
-            color,
-            reparacion
-        );
-
-
-    if (!confirmar) {
-
-        return;
-
-    }
-
-
-    // ==================================================
-    // BOTÓN
-    // ==================================================
-
-    const boton =
-        document.getElementById(
-            'btn-agregar-entrega'
-        );
-
-
-    if (boton) {
-
-        boton.disabled =
-            true;
-
-        boton.textContent =
-            '⏳ REGISTRANDO...';
-
-    }
-
-
-    try {
-
-        // ==================================================
-        // SALIDA
-        // ==================================================
-
-        const respuesta =
-            await fetch(
-                `/api/talleres/${encodeURIComponent(tallerId)}/salidas`,
-                {
-                    method: 'POST',
-
-                    headers: {
-                        'Content-Type':
-                            'application/json'
-                    },
-
-                    body:
-                        JSON.stringify({
-
-                            articulo:
-                                codigo,
-
-                            cantidad:
-                                cantidad,
-
-                            color:
-                                color,
-
-                            reparacion:
-                                reparacion
-                                    ? 'SI'
-                                    : 'NO',
-
-                            sin_armar:
-                                'NO',
-
-                            muestra:
-                                color ===
-                                'MUESTRA'
-                                    ? 'SI'
-                                    : 'NO'
-
-                        })
-                }
-            );
-
-
-        let resultado =
-            {};
-
-
-        try {
-
-            resultado =
-                await respuesta.json();
-
-        } catch (_) {}
-
-
-        if (
-            !respuesta.ok
-        ) {
-
-            throw new Error(
-                resultado.error ||
-                'No se pudo registrar la salida.'
-            );
-
-        }
-
-
-        console.log(
-            '✅ SALE REGISTRADA:',
-            resultado
-        );
-
-
-        // Si la salida vino de una reserva, recién AHORA
-        // se marca la fecha real de retiro en TAREAS.
-        // La fecha de producción permanece intacta.
-        if (
-            reservaSeleccionada &&
-            String(codigo).trim().toUpperCase() ===
-            String(reservaSeleccionada.articulo).trim().toUpperCase() &&
-            String(color).trim().toUpperCase() ===
-            String(reservaSeleccionada.color).trim().toUpperCase() &&
-            Number(cantidad) === Number(reservaSeleccionada.cantidad)
-        ) {
-            const actualizada = await marcarReservaComoEntregada(
-                reservaSeleccionada,
-                fechaHoyTareas(),
-                resultado.id,
-                nombreTaller
-            );
-
-            if (!actualizada) {
-                console.warn('⚠️ La salida se registró, pero no pude actualizar la reserva en TAREAS.');
-            }
-        }
-
-        // ==================================================
-        // SALIDA AISLADA = GENERAR REMIS / BOLETA
-        // ==================================================
-        let numeroRemis = '';
-
-        if (resultado.salidaAislada) {
-
-            try {
-
-                const respuestaRemis =
-                    await fetch(
-                        '/api/pagos/boleta-salida',
-                        {
-                            method: 'POST',
-
-                            headers: {
-                                'Content-Type':
-                                    'application/json'
-                            },
-
-                            body:
-                                JSON.stringify({
-                                    id:
-                                        String(
-                                            resultado.id
-                                        )
-                                })
-                        }
-                    );
-
-                const datosRemis =
-                    await respuestaRemis.json();
-
-                if (!respuestaRemis.ok) {
-
-                    throw new Error(
-                        datosRemis.error ||
-                        'No se pudo generar el REMIS.'
-                    );
-
-                }
-
-                numeroRemis =
-                    String(
-                        datosRemis.numeroBoleta ||
-                        ''
-                    );
-
-                if (
-                    datosRemis.agrupado
-                ) {
-                    console.log(
-                        '🚚 SALIDA AGRUPADA EN REMIS EXISTENTE:',
-                        numeroRemis
-                    );
-                }
-
-            } catch (errorRemis) {
-
-                console.error(
-                    '❌ ERROR GENERANDO REMIS:',
-                    errorRemis
-                );
-
-                mostrarCartelTemporal(
-                    '⚠️ SALIDA REGISTRADA\nNO SE PUDO GENERAR EL REMIS',
-                    'warning'
-                );
-
-                reservaSeleccionada = null;
-
-                limpiarFormularioEgreso();
-
-                await cargarPendientes(
-                    tallerId
-                );
-
-                cargarReservasProduccion(
-                    tallerId
-                );
-
-                return;
-
-            }
-
-        }
-
-        reservaSeleccionada = null;
-
-        if (resultado.salidaAislada) {
-
-            mostrarCartelTemporal(
-                `🚚 SALIDA AISLADA\nREMIS N° ${numeroRemis}`,
-                'ok'
-            );
-
-        } else {
-
-            mostrarCartelTemporal(
-                '✅ MOVIMIENTO REGISTRADO CORRECTAMENTE',
-                'ok'
-            );
-
-        }
-
-        limpiarFormularioEgreso();
-
-
-        await cargarPendientes(
-            tallerId
-        );
-
-        await cargarReservasProduccion(
-            tallerId
-        );
-
-
-    } catch (error) {
-
-        console.error(
-            '❌ ERROR REGISTRANDO SALE:',
-            error
-        );
-
-
-        alert(
-            '❌ ERROR:\n\n' +
-            error.message
-        );
-
-
-    } finally {
-
-        if (boton) {
-
-            boton.disabled =
-                false;
-
-            boton.textContent =
-                '➕ AGREGAR';
-
-        }
-
-    }
-
-}
-
-
-// ======================================================
-// COMPATIBILIDAD
-// ======================================================
-
-async function registrarMovimiento() {
-
-    return await registrarEgreso();
-
-}
-
-
-// ======================================================
-// COMPATIBILIDAD
-// ======================================================
-
-async function enviarMovimiento(
-    entregas,
-    recepciones
-) {
-
-    try {
-
-        const tallerSelect =
-            document.getElementById(
-                'select-taller'
-            );
-
-
-        const tallerId =
-            tallerSelect?.value;
-
-
-        if (!tallerId) {
-
-            throw new Error(
-                'No hay taller seleccionado.'
-            );
-
-        }
-
-
-        // ==================================================
-        // ENTRADAS
-        // ==================================================
-
-        if (
-            Array.isArray(
-                recepciones
-            ) &&
-            recepciones.length
-        ) {
-
-            for (
-                const recepcion
-                of recepciones
-            ) {
-
-                const codigo =
-                    recepcion.articulo_codigo ||
-                    recepcion.codigo ||
-                    '';
-
-
-                const respuesta =
-                    await fetch(
-                        `/api/talleres/${encodeURIComponent(tallerId)}/entradas`,
-                        {
-                            method: 'POST',
-
-                            headers: {
-                                'Content-Type':
-                                    'application/json'
-                            },
-
-                            body:
-                                JSON.stringify({
-
-                                    articulo:
-                                        codigo,
-
-                                    cantidad:
-                                        recepcion.cantidad,
-
-                                    color:
-                                        recepcion.color,
-
-                                    reparacion:
-                                        recepcion.reparacion
-                                            ? 'SI'
-                                            : 'NO',
-
-                                    sin_armar:
-                                        recepcion.cantidad_sin_armar >
-                                        0
-                                            ? 'SI'
-                                            : 'NO',
-
-                                    muestra:
-                                        String(
-                                            recepcion.color ||
-                                            ''
-                                        )
-                                        .toUpperCase() ===
-                                        'MUESTRA'
-                                            ? 'SI'
-                                            : 'NO'
-
-                                })
-                        }
-                    );
-
-
-                let resultado =
-                    {};
-
-
-                try {
-
-                    resultado =
-                        await respuesta.json();
-
-                } catch (_) {}
-
-
-                if (
-                    !respuesta.ok
-                ) {
-
-                    throw new Error(
-                        resultado.error ||
-                        'No se pudo registrar la entrada.'
-                    );
-
-                }
-
-            }
-
-        }
-
-
-        // ==================================================
-        // SALIDAS
-        // ==================================================
-
-        if (
-            Array.isArray(
-                entregas
-            ) &&
-            entregas.length
-        ) {
-
-            for (
-                const entrega
-                of entregas
-            ) {
-
-                const codigo =
-                    entrega.articulo_codigo ||
-                    entrega.codigo ||
-                    entrega.articulo ||
-                    '';
-
-
-                const respuesta =
-                    await fetch(
-                        `/api/talleres/${encodeURIComponent(tallerId)}/salidas`,
-                        {
-                            method: 'POST',
-
-                            headers: {
-                                'Content-Type':
-                                    'application/json'
-                            },
-
-                            body:
-                                JSON.stringify({
-
-                                    articulo:
-                                        codigo,
-
-                                    cantidad:
-                                        entrega.cantidad,
-
-                                    color:
-                                        entrega.color,
-
-                                    reparacion:
-                                        entrega.reparacion
-                                            ? 'SI'
-                                            : 'NO',
-
-                                    sin_armar:
-                                        'NO',
-
-                                    muestra:
-                                        String(
-                                            entrega.color ||
-                                            ''
-                                        )
-                                        .toUpperCase() ===
-                                        'MUESTRA'
-                                            ? 'SI'
-                                            : 'NO'
-
-                                })
-                        }
-                    );
-
-
-                let resultado =
-                    {};
-
-
-                try {
-
-                    resultado =
-                        await respuesta.json();
-
-                } catch (_) {}
-
-
-                if (
-                    !respuesta.ok
-                ) {
-
-                    throw new Error(
-                        resultado.error ||
-                        'No se pudo registrar la salida.'
-                    );
-
-                }
-
-            }
-
-        }
-
-
-        console.log(
-            '✅ MOVIMIENTO REGISTRADO'
-        );
-
-
-        return true;
-
-
-    } catch (error) {
-
-        console.error(
-            '❌ ERROR ENVIANDO MOVIMIENTO:',
-            error
-        );
-
-
-        alert(
-            '❌ ERROR:\n\n' +
-            error.message
-        );
-
-
-        return false;
-
-    }
-
-}
-
-
-// ======================================================
-// NAVEGACIÓN CON ENTER
-// ======================================================
-
-function configurarEnter() {
-
-    const formulario =
-        document.getElementById(
-            'form-egreso'
-        );
-
-
-    if (!formulario) {
-
-        console.warn(
-            '⚠️ No existe #form-egreso'
-        );
-
-        return;
-
-    }
-
-
-    const campos =
-        formulario.querySelectorAll(
-            'input, select'
-        );
-
-
-    campos.forEach(
-        campo => {
-
-            campo.addEventListener(
-                'keydown',
-                async function (event) {
-
-                    if (
-                        event.key !==
-                        'Enter'
-                    ) {
-
-                        return;
-
-                    }
-
-
-                    event.preventDefault();
-
-
-                    if (
-                        campo.classList.contains(
-                            'select-reparacion'
-                        )
-                    ) {
-
-                        await registrarEgreso();
-
-                        return;
-
-                    }
-
-
-                    const camposActualizados =
-                        Array.from(
-                            formulario.querySelectorAll(
-                                'input, select'
-                            )
-                        );
-
-
-                    const posicion =
-                        camposActualizados.indexOf(
-                            campo
-                        );
-
-
-                    const siguiente =
-                        camposActualizados[
-                            posicion + 1
-                        ];
-
-
-                    if (siguiente) {
-
-                        siguiente.focus();
-
-                    }
-
-                }
-            );
-
-        }
-    );
-
-
-    const boton =
-        document.getElementById(
-            'btn-agregar-entrega'
-        );
-
-
-    if (boton) {
-
-        boton.addEventListener(
-            'keydown',
-            async function (event) {
-
-                if (
-                    event.key ===
-                    'Enter'
-                ) {
-
-                    event.preventDefault();
-
-                    await registrarEgreso();
-
-                }
-
-            }
-        );
-
-    }
-
-}
-
-
-
-// ======================================================
-// CARTEL TEMPORAL DE OPERACIÓN (2 SEGUNDOS)
-// ======================================================
-function mostrarCartelTemporal(mensaje, tipo = 'ok') {
-
-    let cartel = document.getElementById('gc-cartel-temporal');
-
-    if (!cartel) {
-
-        cartel = document.createElement('div');
-
-        cartel.id = 'gc-cartel-temporal';
-
-        cartel.style.position = 'fixed';
-        cartel.style.left = '50%';
-        cartel.style.top = '50%';
-        cartel.style.transform = 'translate(-50%, -50%)';
-        cartel.style.zIndex = '99999';
-        cartel.style.minWidth = '280px';
-        cartel.style.maxWidth = '90vw';
-        cartel.style.padding = '18px 24px';
-        cartel.style.borderRadius = '14px';
-        cartel.style.boxShadow = '0 20px 60px rgba(0,0,0,.45)';
-        cartel.style.textAlign = 'center';
-        cartel.style.fontWeight = '900';
-        cartel.style.fontSize = '16px';
-        cartel.style.whiteSpace = 'pre-line';
-
-        document.body.appendChild(cartel);
-
-    }
-
-    cartel.style.background =
-        tipo === 'ok'
-            ? '#166534'
-            : tipo === 'warning'
-                ? '#92400e'
-                : '#991b1b';
-
-    cartel.style.color = '#fff';
-
-    cartel.textContent = mensaje;
-
-    cartel.style.display = 'block';
-
-    clearTimeout(window.gcCartelTimer);
-
-    window.gcCartelTimer = setTimeout(
-        () => {
-            cartel.style.display = 'none';
-        },
-        2000
-    );
-
-}
-
-// ======================================================
-// LIMPIAR FORMULARIO
-// ======================================================
-
-function limpiarFormularioEgreso() {
-
-    const articulo =
-        document.querySelector(
-            '.input-articulo'
-        );
-
-
-    const cantidad =
-        document.querySelector(
-            '.input-cantidad'
-        );
-
-
-    const color =
-        document.querySelector(
-            '.select-color'
-        );
-
-
-    const reparacion =
-        document.querySelector(
-            '.select-reparacion'
-        );
-
-
-    if (articulo) {
-
-        articulo.value =
-            '';
-
-    }
-
-
-    if (cantidad) {
-
-        cantidad.value =
-            '';
-
-    }
-
-
-    if (color) {
-
-        color.value =
-            '';
-
-    }
-
-
-    if (reparacion) {
-
-        reparacion.value =
-            'NO';
-
-    }
-
-    reservaSeleccionada = null;
-
-
-    if (articulo) {
-
-        setTimeout(
-            () => {
-
-                articulo.focus();
-
-            },
-            50
-        );
-
-    }
-
-}
-
-
-// ======================================================
-// LIMPIAR LAS TRES TABLAS
-// ======================================================
-
-function limpiarPendientes() {
-
-    const tablaPendientes =
-        document.getElementById(
-            'tabla-pendientes'
-        );
-
-
-    const tablaReparaciones =
-        document.getElementById(
-            'tabla-reparaciones'
-        );
-
-
-    const tablaMuestras =
-        document.getElementById(
-            'tabla-muestras'
-        );
-
-
-    if (tablaPendientes) {
-
-        tablaPendientes.innerHTML =
-            '';
-
-    }
-
-
-    if (tablaReparaciones) {
-
-        tablaReparaciones.innerHTML =
-            '';
-
-    }
-
-
-    if (tablaMuestras) {
-
-        tablaMuestras.innerHTML =
-            '';
-
-    }
-
-
-    const totalPendientes =
-        document.getElementById(
-            'total-pendientes'
-        );
-
-
-    const totalReparaciones =
-        document.getElementById(
-            'total-reparaciones'
-        );
-
-
-    const totalMuestras =
-        document.getElementById(
-            'total-muestras'
-        );
-
-
-    if (totalPendientes) {
-
-        totalPendientes.textContent =
-            '0';
-
-    }
-
-
-    if (totalReparaciones) {
-
-        totalReparaciones.textContent =
-            '0';
-
-    }
-
-
-    if (totalMuestras) {
-
-        totalMuestras.textContent =
-            '0';
-
-    }
-
-}
-
-
-// ======================================================
-// FORMATEAR FECHA
-// ======================================================
-//
-// SIEMPRE:
-//
-// DD/MM/YYYY
-//
-// ======================================================
-
-function formatearFecha(
-    fecha
-) {
-
-    if (
-        fecha === null ||
-        fecha === undefined
-    ) {
-
-        return '-';
-
-    }
-
-
-    let valor =
-        String(
-            fecha
-        ).trim();
-
-
-    if (!valor) {
-
-        return '-';
-
-    }
-
-
-    // ==================================================
-    // DD/MM/YYYY
-    // ==================================================
-
-    let partes =
-        valor.split('/');
-
-
-    if (
-        partes.length === 3
-    ) {
-
-        const dia =
-            partes[0]
-                .padStart(
-                    2,
-                    '0'
-                );
-
-
-        const mes =
-            partes[1]
-                .padStart(
-                    2,
-                    '0'
-                );
-
-
-        const anio =
-            partes[2];
-
-
-        if (
-            /^\d{4}$/.test(
-                anio
-            )
-        ) {
-
-            return (
-                `${dia}/${mes}/${anio}`
-            );
-
-        }
-
-    }
-
-
-    // ==================================================
-    // YYYY-MM-DD
-    // ==================================================
-
-    if (
-        /^\d{4}-\d{1,2}-\d{1,2}$/
-            .test(
-                valor
-            )
-    ) {
-
-        partes =
-            valor.split('-');
-
-
-        return (
-            `${partes[2].padStart(2, '0')}/` +
-            `${partes[1].padStart(2, '0')}/` +
-            `${partes[0]}`
-        );
-
-    }
-
-
-    // ==================================================
-    // ISO
-    // ==================================================
-
-    if (
-        valor.includes('T')
-    ) {
-
-        const soloFecha =
-            valor.split('T')[0];
-
-
-        return formatearFecha(
-            soloFecha
-        );
-
-    }
-
-
-    // ==================================================
-    // ÚLTIMO RECURSO
-    // ==================================================
-
-    const fechaObjeto =
-        new Date(
-            valor
-        );
-
-
-    if (
-        !Number.isNaN(
-            fechaObjeto.getTime()
-        )
-    ) {
-
-        const dia =
-            String(
-                fechaObjeto.getDate()
-            )
-            .padStart(
-                2,
-                '0'
-            );
-
-
-        const mes =
-            String(
-                fechaObjeto.getMonth() + 1
-            )
-            .padStart(
-                2,
-                '0'
-            );
-
-
-        const anio =
-            fechaObjeto.getFullYear();
-
-
-        return (
-            `${dia}/${mes}/${anio}`
-        );
-
-    }
-
-
-    return valor;
-
-}
-
-
-// ======================================================
-// NORMALIZAR TEXTO
-// ======================================================
-
-function normalizarTexto(
-    valor
-) {
-
-    return String(
-        valor || ''
-    )
-    .trim()
-    .toUpperCase();
-
-}
-
-
-// ======================================================
-// ESCAPAR HTML
-// ======================================================
-
-function escapeHtml(
-    texto
-) {
-
-    return String(
-        texto ?? ''
-    )
-    .replaceAll(
-        '&',
-        '&amp;'
-    )
-    .replaceAll(
-        '<',
-        '&lt;'
-    )
-    .replaceAll(
-        '>',
-        '&gt;'
-    )
-    .replaceAll(
-        '"',
-        '&quot;'
-    )
-    .replaceAll(
-        "'",
-        '&#039;'
-    );
-
-}
-
-
-// ======================================================
-// FIN APP.JS
-// ======================================================
-
-console.log(
-    '🟢 GOOD COMPANY APP.JS CARGADO'
-);
-
-
-console.log(
-    '📊 Base de datos: GOOGLE SHEETS'
-);
-
-
-console.log(
-    '📅 Fecha: DD/MM/YYYY'
-);
-
-
-console.log(
-    '🚫 Excel: DESACTIVADO'
-);

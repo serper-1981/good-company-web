@@ -9,6 +9,7 @@
         '/pagos.html':'PAGOS',
         '/bd.html':'BD',
         '/rollos.html':'ROLLOS',
+        '/ingresos_diarios.html':'INGRESOS_DIARIOS',
         '/stock-online.html':'STOCK_ONLINE'
     };
 
@@ -24,6 +25,9 @@
         const data=await r.json();
         const permisos=data.usuario?.permisos||{};
         window.GC_USUARIO=data.usuario;
+        for(const id of ['gcIngresosDiarios','gcMobIngresosDiarios']){
+            const el=document.getElementById(id); if(el) el.style.display=permisos.INGRESOS_DIARIOS?'':'none';
+        }
 
         // STOCK ONLINE: acceso individual, visible solo con permiso.
         // En INDEX, el acceso se muestra en la barra principal y el menú móvil.
