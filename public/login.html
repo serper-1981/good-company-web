@@ -68,22 +68,31 @@ function hide(id){document.getElementById(id).style.display='none'}
 
 function destino(datos){
     const p=datos?.usuario?.permisos||{};
-    const mapa={
-        '/':'INGRESOS_EGRESOS','/index.html':'INGRESOS_EGRESOS',
-        '/tareas.html':'TAREAS','/produccion.html':'PRODUCCION',
-        '/talleres.html':'TALLERES','/pagos.html':'PAGOS','/bd.html':'BD'
-    };
-
-    const solicitado=(next||'/').split('?')[0];
-    if(mapa[solicitado] && p[mapa[solicitado]]){location.href=next;return}
-
-    const primero=[
-        ['/','INGRESOS_EGRESOS'],['/tareas.html','TAREAS'],
+    const opciones=[
+        ['/index.html','INGRESOS_EGRESOS'],['/tareas.html','TAREAS'],
         ['/produccion.html','PRODUCCION'],['/talleres.html','TALLERES'],
-        ['/pagos.html','PAGOS'],['/bd.html','BD']
-    ].find(x=>p[x[1]]);
-
-    location.href=primero?primero[0]:'/login.html';
+        ['/pagos.html','PAGOS'],['/bd.html','BD'],['/rollos.html','ROLLOS'],
+        ['/stock-online.html','STOCK_ONLINE'],['/ingresos_diarios.html','INGRESOS_DIARIOS']
+    ];
+    const mapa=Object.fromEntries(opciones);
+    mapa['/']='INGRESOS_EGRESOS';
+    const autorizado=permiso=>permiso && (datos?.usuario?.rol==='SUPERADMIN'||p[permiso]===true);
+    const solicitado=next.split('?')[0];
+    if(Object.hasOwn(mapa,solicitado) && autorizado(mapa[solicitado])){
+        location.replace(next);return;
+    }
+    const primero=opciones.find(x=>autorizado(x[1]));
+    if(primero){location.replace(primero[0]);return;}
+    document.getElementById('setupPanel').style.display='none';
+    document.getElementById('loginPanel').style.display='block';
+    error('errorLogin','Tu usuario no tiene módulos habilitados. Contactá al administrador o ingresá con otra cuenta.');
+    document.getElementById('btnVolver').onclick=async()=>{
+        try{
+            const r=await fetch('/api/auth/logout',{method:'POST'});
+            if(!r.ok)throw new Error('No se pudo cerrar sesión.');
+            location.replace('/login.html');
+        }catch(e){error('errorLogin',e.message);}
+    };
 }
 
 async function revisar(){
@@ -130,9 +139,7 @@ async function configurar(){
         });
         const d=await r.json();
         if(!r.ok)throw new Error(d.error||'No se pudo guardar la contraseña.');
-        destino({usuario:d.usuario,permisos:{
-            INGRESOS_EGRESOS:true,TAREAS:true,PRODUCCION:true,TALLERES:true,PAGOS:true,BD:true
-        }});
+        destino(d);
     }catch(e){error('errorSetup',e.message)}
 }
 
