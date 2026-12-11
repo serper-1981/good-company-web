@@ -86,6 +86,7 @@ const PERMISOS_RUTA = {
     '/pagos.html': 'PAGOS',
     '/bd.html': 'BD',
     '/rollos.html': 'ROLLOS',
+    '/ingresos_diarios.html': 'INGRESOS_DIARIOS',
     '/stock-online.html': ['STOCK_ONLINE','PAGOS'],
     '/admin-usuarios.html': 'SUPERADMIN'
 };
@@ -216,6 +217,7 @@ function permisoParaRuta(ruta){
        ruta === '/api/stock-online/orden-categorias') return 'SUPERADMIN';
     if(ruta.startsWith('/api/stock-online/')) return ['STOCK_ONLINE','PAGOS'];
 
+    if(ruta === '/api/ingresos-diarios') return 'INGRESOS_DIARIOS';
     if(ruta.startsWith('/api/rollos')) return 'ROLLOS';
     if(ruta.startsWith('/api/bd')) return 'BD';
 
@@ -275,7 +277,7 @@ function usuarioTienePermiso(usuario, permiso){
 }
 
 async function obtenerUsuarios(){
-    const filas = await obtenerHoja('USUARIOS','A2:M');
+    const filas = await obtenerHoja('USUARIOS','A2:N');
 
     return filas.map((fila,i)=>({
         fila:i+2,
@@ -291,7 +293,8 @@ async function obtenerUsuarios(){
         PAGOS:texto(fila?.[9]),
         BD:texto(fila?.[10]),
         ROLLOS:texto(fila?.[11]),
-        STOCK_ONLINE:texto(fila?.[12])
+        STOCK_ONLINE:texto(fila?.[12]),
+        INGRESOS_DIARIOS:texto(fila?.[13])
     })).filter(u=>u.USUARIO);
 }
 
@@ -501,7 +504,8 @@ async function redirigirSegunPermisos(req,res){
         ['PAGOS','/pagos.html'],
         ['BD','/bd.html'],
         ['ROLLOS','/rollos.html'],
-        ['STOCK_ONLINE','/stock-online.html']
+        ['STOCK_ONLINE','/stock-online.html'],
+        ['INGRESOS_DIARIOS','/ingresos_diarios.html']
     ];
 
     const destino = opciones.find(([permiso]) =>
@@ -7234,7 +7238,8 @@ app.get('/api/admin/usuarios',async(req,res)=>{
                     PAGOS:esSi(u.PAGOS),
                     BD:esSi(u.BD),
                     ROLLOS:esSi(u.ROLLOS),
-                    STOCK_ONLINE:usuarioTienePermiso(u,'STOCK_ONLINE')
+                    STOCK_ONLINE:usuarioTienePermiso(u,'STOCK_ONLINE'),
+                    INGRESOS_DIARIOS:usuarioTienePermiso(u,'INGRESOS_DIARIOS')
                 },
                 tienePassword:Boolean(u.PASSWORD_HASH)
             }))
@@ -7299,7 +7304,8 @@ app.post('/api/admin/usuarios',async(req,res)=>{
             esSi(permisos.PAGOS)?'SI':'NO',
             esSi(permisos.BD)?'SI':'NO',
             esSi(permisos.ROLLOS)?'SI':'NO',
-            esSi(permisos.STOCK_ONLINE)?'SI':'NO'
+            esSi(permisos.STOCK_ONLINE)?'SI':'NO',
+            esSi(permisos.INGRESOS_DIARIOS)?'SI':'NO'
         ]);
 
         res.json({success:true});
@@ -7364,7 +7370,8 @@ app.put('/api/admin/usuarios/:usuario',async(req,res)=>{
                 esSi(permisos.PAGOS)?'SI':'NO',
                 esSi(permisos.BD)?'SI':'NO',
             esSi(permisos.ROLLOS)?'SI':'NO',
-            esSi(permisos.STOCK_ONLINE)?'SI':'NO'
+            esSi(permisos.STOCK_ONLINE)?'SI':'NO',
+            esSi(permisos.INGRESOS_DIARIOS)?'SI':'NO'
             ]
         );
 
@@ -7431,7 +7438,8 @@ app.get('/api/auth/me',async(req,res)=>{
                     PAGOS:usuarioTienePermiso(usuario,'PAGOS'),
                     BD:usuarioTienePermiso(usuario,'BD'),
                     ROLLOS:usuarioTienePermiso(usuario,'ROLLOS'),
-                    STOCK_ONLINE:usuarioTienePermiso(usuario,'STOCK_ONLINE')
+                    STOCK_ONLINE:usuarioTienePermiso(usuario,'STOCK_ONLINE'),
+                    INGRESOS_DIARIOS:usuarioTienePermiso(usuario,'INGRESOS_DIARIOS')
                 }
             }
         });
@@ -8635,6 +8643,50 @@ async function escribirTareaCompleta(tarea, opciones={}) {
     };
 }
 
+
+
+// INGRESOS DIARIOS: consulta independiente, sin escrituras en BD ni tareas.
+function fechaIngresoISO(valor){
+    const s=texto(valor); let m=s.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    if(m) return s;
+    m=s.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
+    return m ? `${m[3]}-${m[2].padStart(2,'0')}-${m[1].padStart(2,'0')}` : '';
+}
+function prepararIngresosDiarios(movimientos, desde, hasta){
+    const lotes=new Map(), resultado=[];
+    const orden=[...movimientos].sort((a,b)=>fechaHoraParaOrden(a.fecha,a.hora)-fechaHoraParaOrden(b.fecha,b.hora)||Number(a.id)-Number(b.id));
+    for(const m of orden){
+        const cantidad=numero(m.cantidad), tipo=normalizarTexto(m.movimiento);
+        if(cantidad<=0 || esSi(m.reparacion) || esSi(m.muestra) || ['MUESTRA','REPARACION','REPARACIÓN','REMIS'].includes(normalizarTexto(m.color)) || normalizarTexto(m.articulo)==='REMIS') continue;
+        const clave=clavePendiente(m);
+        if(tipo==='SALE'){
+            if(!lotes.has(clave)) lotes.set(clave,[]);
+            lotes.get(clave).push({m,restante:cantidad}); continue;
+        }
+        if(tipo!=='ENTRA') continue;
+        let restante=cantidad; const asignaciones=[];
+        for(const lote of lotes.get(clave)||[]){
+            if(restante<=0) break;
+            if(lote.restante<=0) continue;
+            const n=Math.min(restante,lote.restante); lote.restante-=n; restante-=n;
+            asignaciones.push({fechaSalida:lote.m.fecha,cantidad:n});
+        }
+        const fechaISO=fechaIngresoISO(m.fecha);
+        if(!fechaISO||fechaISO<desde||fechaISO>hasta) continue;
+        const fechas=[...new Set(asignaciones.map(x=>x.fechaSalida).filter(Boolean))];
+        resultado.push({id:m.id,taller:m.taller,articulo:m.articulo,cantidad,color:m.color,fecha:m.fecha,fechaISO,hora:m.hora,fechaSalida:fechas.join(' / ')+(restante>0?(fechas.length?' / ':'')+'Sin vincular':''),sinVinculo:restante});
+    }
+    return resultado.reverse();
+}
+app.get('/api/ingresos-diarios',async(req,res)=>{
+    try{
+        const hoy=fechaIngresoISO(obtenerFechaHoraBuenosAires().fecha);
+        const desde=texto(req.query.desde)||hoy, hasta=texto(req.query.hasta)||hoy;
+        if(!/^\d{4}-\d{2}-\d{2}$/.test(desde)||!/^\d{4}-\d{2}-\d{2}$/.test(hasta)||desde>hasta) return res.status(400).json({success:false,error:'Rango de fechas inválido.'});
+        const movimientos=await obtenerMovimientos();
+        res.json({success:true,ingresos:prepararIngresosDiarios(movimientos,desde,hasta)});
+    }catch(error){console.error('INGRESOS DIARIOS:',error);res.status(500).json({success:false,error:'No se pudieron consultar los ingresos.'});}
+});
 
 app.get('/api/tareas',async(req,res)=>{
     try{
