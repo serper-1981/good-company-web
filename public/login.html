@@ -95,6 +95,14 @@ function destino(datos){
     };
 }
 
+async function cargarSesion(){
+    const r=await fetch('/api/auth/me',{cache:'no-store',credentials:'same-origin'});
+    if(!r.ok)throw new Error('No se pudo verificar la sesión. Volvé a ingresar.');
+    const d=await r.json();
+    if(!d.autenticado || !d.usuario?.permisos)throw new Error('No se pudieron consultar los permisos.');
+    destino(d);
+}
+
 async function revisar(){
     try{const r=await fetch('/api/auth/me');if(r.ok){const d=await r.json();if(d.autenticado)destino(d)}}catch{}
 }
@@ -118,7 +126,7 @@ async function ingresar(){
             return;
         }
         if(!r.ok)throw new Error(d.error||'No se pudo iniciar sesión.');
-        destino(d);
+        await cargarSesion();
     }catch(e){error('errorLogin',e.message)}
 }
 
@@ -139,7 +147,7 @@ async function configurar(){
         });
         const d=await r.json();
         if(!r.ok)throw new Error(d.error||'No se pudo guardar la contraseña.');
-        destino(d);
+        await cargarSesion();
     }catch(e){error('errorSetup',e.message)}
 }
 
