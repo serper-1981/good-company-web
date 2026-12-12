@@ -15,7 +15,7 @@
     };
 
     try{
-        const r=await fetch('/api/auth/me');
+        const r=await fetch('/api/auth/me',{cache:'no-store',credentials:'same-origin'});
         if(!r.ok){
             if(location.pathname!=='/login.html'){
                 location.href='/login.html?next='+encodeURIComponent(location.pathname);
