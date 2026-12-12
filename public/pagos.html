@@ -4099,6 +4099,7 @@ window.addEventListener(
 
 <\/script>
 
+<style>dialog::backdrop { background: rgba(0,0,0,.72); }</style>
 </body>
 </html>
         `);
@@ -12278,6 +12279,44 @@ btnGuardarAgregarArticulo.addEventListener(
 );
 
 
+
+// Confirmación propia: evita que los diálogos nativos de Electron retengan el foco.
+function confirmarCostoGC(mensaje) {
+    return new Promise(resolve => {
+        const anterior = document.activeElement;
+        const dialogo = document.createElement('dialog');
+        dialogo.style.cssText = 'width:min(92vw,440px);max-height:85vh;overflow:auto;background:#111827;color:#f3f4f6;border:1px solid #475569;border-radius:12px;padding:24px;box-shadow:0 20px 60px #0009;margin:auto;';
+        const titulo = document.createElement('h2');
+        titulo.textContent = 'CONFIRMAR OPERACIÓN';
+        titulo.style.cssText = 'font-size:18px;font-weight:700;margin-bottom:16px';
+        const texto = document.createElement('p');
+        texto.textContent = mensaje;
+        texto.style.cssText = 'white-space:pre-wrap;overflow-wrap:anywhere;margin-bottom:24px';
+        const acciones = document.createElement('div');
+        acciones.style.cssText = 'display:flex;gap:12px;justify-content:flex-end;flex-wrap:wrap';
+        const cancelar = document.createElement('button');
+        const aceptar = document.createElement('button');
+        cancelar.type = aceptar.type = 'button';
+        cancelar.textContent = 'CANCELAR'; aceptar.textContent = 'CONFIRMAR';
+        cancelar.style.cssText = 'background:#475569;color:white;padding:10px 16px;border-radius:8px;font-weight:bold';
+        aceptar.style.cssText = 'background:#047857;color:white;padding:10px 16px;border-radius:8px;font-weight:bold';
+        acciones.append(cancelar, aceptar); dialogo.append(titulo, texto, acciones);
+        let terminado = false;
+        function terminar(valor) {
+            if (terminado) return;
+            terminado = true;
+            dialogo.close(); dialogo.remove();
+            if (anterior && anterior.isConnected) anterior.focus({preventScroll:true});
+            resolve(valor);
+        }
+        cancelar.addEventListener('click', () => terminar(false));
+        aceptar.addEventListener('click', () => terminar(true));
+        dialogo.addEventListener('cancel', e => { e.preventDefault(); terminar(false); });
+        document.body.append(dialogo);
+        dialogo.showModal(); cancelar.focus();
+    });
+}
+
 async function guardarNuevoArticulo() {
 
     const taller =
@@ -12363,7 +12402,7 @@ async function guardarNuevoArticulo() {
 
 
     if (
-        !confirm(
+        !await confirmarCostoGC(
             `¿Agregar el artículo ${articulo}?\n\n` +
             `Taller: ${taller}\n` +
             `Precio: ${moneda(precio)}`
@@ -12967,7 +13006,7 @@ async function eliminarPrecioArticulo(
 
 
     const confirmar =
-        confirm(
+        await confirmarCostoGC(
             `⚠️ ELIMINAR ARTÍCULO
 
 ` +
@@ -13342,7 +13381,7 @@ async function guardarEdicionPrecio() {
 
 
     if (
-        !confirm(
+        !await confirmarCostoGC(
             `¿Modificar ${nombreMostrar}?\n\n` +
             `Taller: ${fila.TALLER}\n` +
             `Precio actual: ${moneda(
@@ -13977,7 +14016,7 @@ async function guardarEdicionRemis() {
 
 
     if (
-        !confirm(
+        !await confirmarCostoGC(
             `¿Modificar el remis de ${fila.TALLER}?\n\n` +
             `Remis actual: ${moneda(
                 numero(
