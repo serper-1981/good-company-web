@@ -2,7 +2,7 @@
 <html lang="es">
 
 <head>
-<script src="/auth.js?v=12"></script>
+<script src="/auth.js?v=13"></script>
 
     <meta charset="UTF-8">
 
@@ -5278,15 +5278,6 @@ tbody tr:last-child td{padding-bottom:2.2mm;}
   btn.addEventListener('click',()=>toggle(!menu.classList.contains('gc-open')));
   backdrop.addEventListener('click',()=>toggle(false));
   menu.querySelectorAll('a').forEach(a=>a.addEventListener('click',()=>toggle(false)));
-  function syncPermissions(){
-    const map=[['gcMobProduccion','a[href="/produccion.html"]'],['gcMobTareas','a[href="/tareas.html"]'],['gcMobTalleres','a[href="/talleres.html"]'],['gcMobPagos','a[href="/pagos.html"]'],['gcMobBd','a[href="/bd.html"]']];
-    const desktop=[...document.querySelectorAll('.gc-index-desktop-modules button')];
-    const byPath={};
-    desktop.forEach(b=>{ const oc=b.getAttribute('onclick')||''; const m=oc.match(/href\s*=\s*['"]([^'"]+)/); if(m)byPath[m[1]]=b; });
-    map.forEach(([id,sel])=>{ const a=document.getElementById(id); const path=a.getAttribute('href'); const source=byPath[path]; if(source){ const hidden=getComputedStyle(source).display==='none' || source.offsetParent===null; a.classList.toggle('gc-hidden',hidden); } });
-  }
-  syncPermissions();
-  setTimeout(syncPermissions,500); setTimeout(syncPermissions,1500);
   window.addEventListener('resize',()=>{if(window.innerWidth>768)toggle(false);});
 })();
 </script>

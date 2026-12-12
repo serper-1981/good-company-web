@@ -10,7 +10,8 @@
         '/bd.html':'BD',
         '/rollos.html':'ROLLOS',
         '/ingresos_diarios.html':'INGRESOS_DIARIOS',
-        '/stock-online.html':'STOCK_ONLINE'
+        '/stock-online.html':'STOCK_ONLINE',
+        '/admin-usuarios.html':'SUPERADMIN'
     };
 
     try{
@@ -25,23 +26,60 @@
         const data=await r.json();
         const permisos=data.usuario?.permisos||{};
         window.GC_USUARIO=data.usuario;
-        for(const id of ['gcIngresosDiarios','gcMobIngresosDiarios']){
-            const el=document.getElementById(id); if(el) el.style.display=permisos.INGRESOS_DIARIOS?'':'none';
-        }
-
-        // STOCK ONLINE: acceso individual, visible solo con permiso.
-        // En INDEX, el acceso se muestra en la barra principal y el menú móvil.
-        const stockIndex=document.getElementById('gcIndexStockOnline');
-        const stockMobile=document.getElementById('gcMobStockOnline');
-        if(stockIndex) stockIndex.style.display=permisos.STOCK_ONLINE ? '' : 'none';
-        if(stockMobile) stockMobile.style.display=permisos.STOCK_ONLINE ? '' : 'none';
-        if(permisos.STOCK_ONLINE && location.pathname!=='/stock-online.html' && !stockIndex && !document.getElementById('gc-stock-nav')){
-            const link=document.createElement('a');
-            link.id='gc-stock-nav';
-            link.href='/stock-online.html';
-            link.textContent='📦 STOCK ONLINE';
-            link.style.cssText='position:fixed;right:12px;bottom:53px;z-index:99990;background:#0f766e;color:white;text-decoration:none;border-radius:9px;padding:10px 12px;font:800 12px Arial,Helvetica,sans-serif;box-shadow:0 4px 14px #0005';
-            document.body.appendChild(link);
+        const autorizado = permiso => data.usuario?.rol === 'SUPERADMIN' || (permiso !== 'SUPERADMIN' && permisos[permiso] === true);
+        if(document.readyState === 'loading') await new Promise(resolve => document.addEventListener('DOMContentLoaded',resolve,{once:true}));
+        const rutaBoton = el => {
+            const oc=el.getAttribute('onclick')||'';
+            const m=oc.match(/(?:window\.)?location\.href\s*=\s*['"]([^'"]+)['"]/);
+            const destino=m ? m[1] : el.getAttribute('href');
+            if(!destino) return '';
+            try { const u=new URL(destino,location.href); return u.origin===location.origin ? (u.pathname==='/'?'/index.html':u.pathname) : ''; } catch { return ''; }
+        };
+        const aplicarPermisos = () => {
+            document.querySelectorAll('a[href],button[onclick]').forEach(el=>{
+                const ruta=rutaBoton(el), permiso=mapa[ruta];
+                if(!permiso) return;
+                if(!autorizado(permiso)) {
+                    el.style.setProperty('display','none','important');
+                    if(el.closest('.gc-rollos-mobile-access')) el.closest('.gc-rollos-mobile-access').style.setProperty('display','none','important');
+                } else if(['gcIngresosDiarios','gcMobIngresosDiarios','gcIndexStockOnline','gcMobStockOnline'].includes(el.id)) {
+                    el.style.removeProperty('display');
+                }
+            });
+        };
+        aplicarPermisos();
+        const actual=location.pathname==='/'?'/index.html':location.pathname;
+        const modulos=[
+            ['/index.html','↕ INGRESOS / EGRESOS','#475569'],
+            ['/produccion.html','🏭 PRODUCCIÓN','#7c3aed'],
+            ['/tareas.html','📋 TAREAS DISPONIBLES','#0891b2'],
+            ['/talleres.html','⚙ TALLERES','#2563eb'],
+            ['/pagos.html','💰 PAGOS','#d97706'],
+            ['/ingresos_diarios.html','INGRESOS DIARIOS','#7c3aed'],
+            ['/rollos.html','🧵 ROLLOS','#0d9488'],
+            ['/bd.html','📊 BD','#059669'],
+            ['/stock-online.html','📦 STOCK ONLINE','#0f766e']
+        ];
+        // INDEX conserva su barra de escritorio y su menú móvil originales.
+        if(actual!=='/index.html' && actual!=='/login.html') {
+            const header=document.querySelector('header');
+            const existente=document.querySelector('.gc-stock-modules');
+            const destinos=new Set([...document.querySelectorAll('header a[href],header button[onclick],.gc-stock-modules a[href]')].map(rutaBoton));
+            const faltantes=modulos.filter(([ruta])=>ruta!==actual && autorizado(mapa[ruta]) && !destinos.has(ruta));
+            if(faltantes.length){
+                const nav=existente||document.createElement('nav');
+                if(!existente){
+                    nav.id='gc-module-nav'; nav.setAttribute('aria-label','Módulos autorizados');
+                    nav.style.cssText='display:flex;flex-wrap:wrap;align-items:center;justify-content:center;gap:8px;padding:8px 12px;margin:0 0 10px;';
+                    if(header) header.insertAdjacentElement('afterend',nav); else document.body.prepend(nav);
+                    const css=document.createElement('style'); css.textContent='@media print{#gc-module-nav{display:none!important}}'; document.head.append(css);
+                }
+                for(const [ruta,texto,color] of faltantes){
+                    const link=document.createElement('a'); link.href=ruta; link.textContent=texto;
+                    link.style.cssText='display:inline-flex;align-items:center;justify-content:center;background:'+color+';color:#fff;text-decoration:none;border-radius:8px;padding:9px 12px;font:900 12px Arial,Helvetica,sans-serif;white-space:nowrap;';
+                    nav.append(link);
+                }
+            }
         }
 
         // ------------------------------------------------------------
@@ -209,20 +247,7 @@
             });
         }
 
-        document.querySelectorAll('a[href],button[onclick]').forEach(el=>{
-            const href=el.getAttribute('href')||'';
-            const onclick=el.getAttribute('onclick')||'';
-            let ruta=href;
-            const m=onclick.match(/(?:location\\.href|window\\.location\\.href)\\s*=\\s*['"]([^'"]+)/);
-            if(m)ruta=m[1];
-            const permiso=mapa[ruta];
-            if(permiso && !permisos[permiso]){
-                el.style.display='none';
-                if(ruta==='/rollos.html' && el.closest('.gc-rollos-mobile-access')){
-                    el.closest('.gc-rollos-mobile-access').style.setProperty('display','none','important');
-                }
-            }
-        });
+        aplicarPermisos();
     }catch(error){
         console.error('❌ AUTH UI:',error);
     }
