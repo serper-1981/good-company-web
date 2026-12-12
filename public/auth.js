@@ -60,26 +60,35 @@
             ['/bd.html','📊 BD','#059669'],
             ['/stock-online.html','📦 STOCK ONLINE','#0f766e']
         ];
-        // INDEX conserva su barra de escritorio y su menú móvil originales.
-        if(actual!=='/index.html' && actual!=='/login.html') {
-            const header=document.querySelector('header');
-            const existente=document.querySelector('.gc-stock-modules');
-            const destinos=new Set([...document.querySelectorAll('header a[href],header button[onclick],.gc-stock-modules a[href]')].map(rutaBoton));
-            const faltantes=modulos.filter(([ruta])=>ruta!==actual && autorizado(mapa[ruta]) && !destinos.has(ruta));
-            if(faltantes.length){
-                const nav=existente||document.createElement('nav');
-                if(!existente){
-                    nav.id='gc-module-nav'; nav.setAttribute('aria-label','Módulos autorizados');
-                    nav.style.cssText='display:flex;flex-wrap:wrap;align-items:center;justify-content:center;gap:8px;padding:8px 12px;margin:0 0 10px;';
-                    if(header) header.insertAdjacentElement('afterend',nav); else document.body.prepend(nav);
-                    const css=document.createElement('style'); css.textContent='@media print{#gc-module-nav{display:none!important}}'; document.head.append(css);
-                }
-                for(const [ruta,texto,color] of faltantes){
-                    const link=document.createElement('a'); link.href=ruta; link.textContent=texto;
-                    link.style.cssText='display:inline-flex;align-items:center;justify-content:center;background:'+color+';color:#fff;text-decoration:none;border-radius:8px;padding:9px 12px;font:900 12px Arial,Helvetica,sans-serif;white-space:nowrap;';
-                    nav.append(link);
-                }
+        // Barra común: exclusivamente navegación visual, sin redirecciones.
+        if(modulos.some(([ruta])=>ruta===actual)) {
+            const rutasModulos=new Set(modulos.map(([ruta])=>ruta));
+            const css=document.createElement('style');
+            css.textContent=`
+                [data-gc-nav-replaced]{display:none!important}
+                #gc-module-nav{box-sizing:border-box;width:100%;display:flex;flex-wrap:wrap;align-items:center;justify-content:center;gap:8px;padding:10px 12px;margin:0 0 10px;background:#111f30;border-bottom:1px solid #334155;flex-shrink:0}
+                #gc-module-nav a{display:inline-flex;align-items:center;justify-content:center;color:#fff;text-decoration:none;border-radius:8px;padding:9px 12px;font:900 12px Arial,Helvetica,sans-serif;white-space:nowrap;box-sizing:border-box}
+                #gc-module-nav a:hover{filter:brightness(1.18)}
+                #gc-module-nav a[aria-current="page"]{outline:2px solid #e2e8f0;outline-offset:1px}
+                @media(max-width:768px){#gc-module-nav{gap:6px;padding:8px 6px}#gc-module-nav a{font-size:10px;padding:8px 9px}}
+                @media print{#gc-module-nav{display:none!important}}
+            `;
+            document.head.append(css);
+            const nav=document.createElement('nav');
+            nav.id='gc-module-nav'; nav.setAttribute('aria-label','Módulos autorizados');
+            for(const [ruta,texto,color] of modulos){
+                if(!autorizado(mapa[ruta])) continue;
+                const link=document.createElement('a'); link.href=ruta; link.textContent=texto;
+                link.style.background=color;
+                if(ruta===actual) link.setAttribute('aria-current','page');
+                nav.append(link);
             }
+            // Ocultar solamente los accesos antiguos a módulos, no acciones internas.
+            document.querySelectorAll('a[href],button[onclick]').forEach(el=>{
+                if(rutasModulos.has(rutaBoton(el))) el.setAttribute('data-gc-nav-replaced','');
+            });
+            document.querySelectorAll('.gc-index-desktop-modules,.gc-rollos-mobile-access,.gc-stock-modules,#gcIndexHamburger,#gcIndexMobileMenu,#gcIndexMobileBackdrop').forEach(el=>el.setAttribute('data-gc-nav-replaced',''));
+            document.body.prepend(nav);
         }
 
         // ------------------------------------------------------------
