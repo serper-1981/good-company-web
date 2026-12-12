@@ -3331,7 +3331,7 @@ body.imprimiendo-comprobante-operacion #vistaComprobanteOperacion{display:block!
     class="hidden fixed inset-0 z-[100] modal-fondo items-center justify-center p-4"
 >
 
-    <div class="panel w-full max-w-md rounded-2xl p-6">
+    <div class="panel w-full max-w-lg rounded-2xl p-6">
 
         <div class="flex items-center justify-between gap-4 mb-5">
 
@@ -4784,6 +4784,8 @@ function escapar(
 // DEUDAS POR ADELANTOS
 // =====================================================
 
+let volverADeudas = false;
+
 function abrirModalDeudasAdelantos() {
 
     renderizarDeudasAdelantos();
@@ -4874,8 +4876,9 @@ function renderizarDeudasAdelantos() {
                         <div class="font-black text-white">
                             ${escapar(taller)}
                         </div>
-                        <div class="font-black text-amber-400 text-lg">
-                            ${moneda(importe)}
+                        <div class="flex items-center justify-end gap-2 flex-wrap">
+                            <div class="font-black text-amber-400 text-lg whitespace-nowrap">${moneda(importe)}</div>
+                            <button type="button" data-descontar-taller="${escapar(taller)}" class="bg-violet-700 hover:bg-violet-600 rounded-lg px-3 py-2 text-xs font-black text-white">DESCONTAR</button>
                         </div>
                     </div>
                 `
@@ -5100,8 +5103,10 @@ async function cargarOpcionesTallerOperacion(
 
         }
 
+        const opciones = [...talleresCompletosAdelantos];
+        if (volverADeudas && tallerInicial && !opciones.includes(tallerInicial)) opciones.push(tallerInicial);
         operacionAdelantoTaller.innerHTML =
-            talleresCompletosAdelantos
+            opciones
                 .map(nombre => `
                     <option value="${escapar(nombre)}">
                         ${escapar(nombre)}
@@ -5110,7 +5115,7 @@ async function cargarOpcionesTallerOperacion(
                 .join('');
 
         const elegido =
-            talleresCompletosAdelantos.includes(
+            opciones.includes(
                 tallerInicial
             )
                 ? tallerInicial
@@ -5141,13 +5146,13 @@ async function cargarOpcionesTallerOperacion(
 
 
 function abrirModalOperacion(
-    tipo
+    tipo,
+    tallerInicial = tallerSeleccionado || '',
+    desdeDeudas = false
 ) {
-
-    prepararModalOperacion(
-        tipo,
-        tallerSeleccionado || ''
-    );
+    volverADeudas = desdeDeudas;
+    historialOperacionAdelanto = null;
+    prepararModalOperacion(tipo, tallerInicial);
 
     modalOperacionAdelanto.classList.remove(
         'hidden'
@@ -5164,8 +5169,8 @@ function abrirModalOperacion(
 }
 
 
-function cerrarModalOperacion() {
-
+function cerrarModalOperacion(event) {
+    if (event && (btnGuardarOperacionAdelanto.disabled || confirmandoOperacionAdelanto)) return;
     modalOperacionAdelanto.classList.add(
         'hidden'
     );
@@ -5174,8 +5179,11 @@ function cerrarModalOperacion() {
         'flex'
     );
 
-    historialOperacionAdelanto =
-        null;
+    historialOperacionAdelanto = null;
+    if (volverADeudas) {
+        volverADeudas = false;
+        abrirModalDeudasAdelantos();
+    }
 }
 
 
@@ -5198,8 +5206,9 @@ function mostrarMensajeOperacionAdelanto(
 }
 
 
+let confirmandoOperacionAdelanto = false;
 async function registrarOperacionAdelanto() {
-
+    if (confirmandoOperacionAdelanto || btnGuardarOperacionAdelanto.disabled) return;
     const taller = texto(operacionAdelantoTaller.value);
     const importe = numero(operacionAdelantoImporte.value);
 
@@ -5271,7 +5280,10 @@ async function registrarOperacionAdelanto() {
         }
     }
 
-    const confirmar = confirm(
+    confirmandoOperacionAdelanto = true;
+    let confirmar;
+    try {
+    confirmar = await confirmarCostoGC(
         `${esAdelanto ? 'Registrar adelanto' : 'Aplicar descuento'}\n\n` +
         `Taller: ${taller}\n` +
         `Importe: ${moneda(importe)}\n\n` +
@@ -5286,6 +5298,9 @@ async function registrarOperacionAdelanto() {
         )
     );
 
+    } finally {
+        confirmandoOperacionAdelanto = false;
+    }
     if (!confirmar) return;
 
     try {
@@ -14326,6 +14341,13 @@ editarRemisNuevo.addEventListener(
 // =====================================================
 // BOTÓN DEUDAS POR ADELANTOS
 // =====================================================
+
+listaDeudasAdelantos.addEventListener('click', event => {
+    const boton = event.target.closest('button[data-descontar-taller]');
+    if (!boton) return;
+    cerrarModalDeudasAdelantos();
+    abrirModalOperacion('DESCUENTO', boton.dataset.descontarTaller, true);
+});
 
 btnDeudasAdelantos.addEventListener(
     'click',
