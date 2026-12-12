@@ -344,6 +344,14 @@ function comprobarPassword(password, almacenado){
 // movimiento o petición autenticada.
 // ============================================================
 const sesionesGC = new Map();
+const revisionesUsuarioGC = new Map();
+function invalidarSesionesUsuarioGC(nombre){
+    const usuario = texto(nombre).toUpperCase();
+    revisionesUsuarioGC.set(usuario, (revisionesUsuarioGC.get(usuario) || 0) + 1);
+    for(const clave of sesionesGC.keys()){
+        if(clave.startsWith(usuario + '|')) sesionesGC.delete(clave);
+    }
+}
 
 function limpiarSesionesGC(){
     const ahora = Date.now();
@@ -368,7 +376,11 @@ async function usuarioDesdeRequest(req){
         return cacheada.usuario;
     }
 
-    const usuario = await obtenerUsuarioPorNombre(token.usuario);
+    let usuario, revision;
+    do {
+        revision = revisionesUsuarioGC.get(token.usuario) || 0;
+        usuario = await obtenerUsuarioPorNombre(token.usuario);
+    } while(revision !== (revisionesUsuarioGC.get(token.usuario) || 0));
 
     if(!usuario || !esSi(usuario.ACTIVO) || !usuario.PASSWORD_HASH){
         sesionesGC.delete(clave);
@@ -540,6 +552,7 @@ app.get('/', async (req,res)=>{
 });
 
 app.get('/index.html', async (req,res)=>{
+    res.setHeader('Cache-Control','no-store');
     try{
         const usuario = await usuarioDesdeRequest(req);
 
@@ -7375,6 +7388,7 @@ app.put('/api/admin/usuarios/:usuario',async(req,res)=>{
             ]
         );
 
+        invalidarSesionesUsuarioGC(buscado);
         res.json({success:true});
 
     }catch(error){
@@ -7404,6 +7418,7 @@ app.delete('/api/admin/usuarios/:usuario',async(req,res)=>{
 
         await borrarFila('USUARIOS',usuario.fila);
 
+        invalidarSesionesUsuarioGC(buscado);
         res.json({success:true});
 
     }catch(error){
@@ -7413,6 +7428,7 @@ app.delete('/api/admin/usuarios/:usuario',async(req,res)=>{
 });
 
 app.get('/api/auth/me',async(req,res)=>{
+    res.setHeader('Cache-Control','no-store');
     try{
         const usuario=await usuarioDesdeRequest(req);
 
@@ -7505,19 +7521,6 @@ app.post('/api/auth/login',async(req,res)=>{
             usuario.PASSWORD_HASH,
             recordar
         );
-
-        const tokenValidado = leerTokenAuth({
-            headers:{
-                cookie:`${AUTH_COOKIE}=${encodeURIComponent(tokenNuevo)}`
-            }
-        });
-
-        if(tokenValidado){
-            sesionesGC.set(claveSesionGC(tokenValidado), {
-                usuario,
-                expira: tokenValidado.expira
-            });
-        }
 
         cookieAuth(res, tokenNuevo, recordar);
 
