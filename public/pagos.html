@@ -4190,6 +4190,44 @@ let adelantosEfectivoPorTaller = {};
 let refrescoPagos = null;
 
 let cargandoPagos = false;
+let registrandoLiquidacion = false;
+let consultaAuxiliarPagos = null;
+let ultimoIntentoAuxiliar = 0;
+let errorAuxiliarPagos = false;
+
+function problemaLiquidacion(lista, taller = tallerSeleccionado) {
+    if (!costosCargados || !adelantosCargados || promesaCargaCostos || promesaCargaAdelantos) {
+        return errorAuxiliarPagos ? 'ERROR DE COSTOS / ADELANTOS — REINTENTANDO' : 'CALCULANDO...';
+    }
+    if (!lista.length) return '';
+    const faltantes = listaParaLiquidacion(lista).filter(item => {
+        if (esSalidaRemisAislada(item, lista) || tipoTrabajo(item) !== 'NORMAL') return false;
+        const fila = buscarFilaCostos(taller, item.articulo) || buscarFilaGeneral(taller);
+        return !fila || texto(fila.COSTO) === '' || numero(fila.COSTO) <= 0;
+    });
+    if (faltantes.length) return 'REVISAR COSTO: ' + [...new Set(faltantes.map(i => texto(i.articulo)))].join(', ');
+    if (!buscarFilaGeneral(taller)) return 'FALTA CONFIGURACIÓN GENERAL DE REMIS';
+    return '';
+}
+
+function validarLiquidacion(lista, taller = tallerSeleccionado) {
+    const problema = problemaLiquidacion(lista, taller);
+    if (problema) { alert(problema); return false; }
+    return true;
+}
+
+function actualizarAuxiliaresPagos() {
+    if (consultaAuxiliarPagos || (costosCargados && adelantosCargados)) return;
+    if (Date.now() - ultimoIntentoAuxiliar < 5000) return;
+    ultimoIntentoAuxiliar = Date.now();
+    errorAuxiliarPagos = false;
+    consultaAuxiliarPagos = Promise.allSettled([cargarCostos(), cargarAdelantos()]).then(() => {
+        errorAuxiliarPagos = !costosCargados || !adelantosCargados;
+        consultaAuxiliarPagos = null;
+        if (tallerSeleccionado) renderizarDetalle(talleres[tallerSeleccionado] || []);
+    });
+}
+
 
 let filaPrecioSeleccionada = null;
 
@@ -5900,7 +5938,8 @@ async function cargarCostos(forzar = false) {
                 url.toString(),
                 {
                     cache:
-                        'no-store'
+                        'no-store',
+                    signal: AbortSignal.timeout(20000)
                 }
             );
 
@@ -5923,6 +5962,8 @@ async function cargarCostos(forzar = false) {
                 'No se pudo leer COSTOS.'
             );
         }
+
+        if (!Array.isArray(resultado.datos) || !resultado.datos.length) throw new Error('COSTOS sin datos válidos.');
 
         costos =
             Array.isArray(
@@ -6013,10 +6054,12 @@ async function cargarAdelantos(forzar = false) {
                 url,
                 {
                     cache:
-                        'no-store'
+                        'no-store',
+                    signal: AbortSignal.timeout(20000)
                 }
             );
 
+        if (!respuesta.ok) throw new Error('No se pudo leer ADELANTOS.');
         const contenido =
             await respuesta.text();
 
@@ -6046,6 +6089,8 @@ async function cargarAdelantos(forzar = false) {
                     fin
                 )
             );
+
+        if (json.status === 'error' || !Array.isArray(json.table?.cols) || !Array.isArray(json.table?.rows)) throw new Error('ADELANTOS sin respuesta válida.');
 
         const columnas =
             (
@@ -6135,8 +6180,7 @@ async function cargarAdelantos(forzar = false) {
             error
         );
 
-        adelantos = [];
-        adelantosPorTaller = new Map();
+        adelantosCargados = false;
 
         // No marcamos como cargado ante un error:
         // así se puede reintentar posteriormente.
@@ -7293,34 +7337,7 @@ async function seleccionarTaller(
         ] || []
     );
 
-    if (
-        recargar &&
-        (
-            !costosCargados ||
-            !adelantosCargados
-        )
-    ) {
-
-        Promise.allSettled([
-            cargarCostos(),
-            cargarAdelantos()
-        ]).then(() => {
-
-            // Solo recalculamos si los datos auxiliares
-            // todavía no estaban disponibles.
-            if (
-                tallerSeleccionado === nombre
-            ) {
-                renderizarDetalle(
-                    talleres[
-                        nombre
-                    ] || []
-                );
-            }
-
-        });
-
-    }
+    actualizarAuxiliaresPagos();
 
 }
 
@@ -7670,12 +7687,18 @@ function renderizarDetalle(
         noAbonable;
 
 
-    btnGenerarBoleta.disabled =
-        lista.length === 0;
-
-
-    btnRegistrarPago.disabled =
-        lista.length === 0;
+    const problema = problemaLiquidacion(lista);
+    btnGenerarBoleta.disabled = !lista.length || !!problema || registrandoLiquidacion;
+    btnRegistrarPago.disabled = !lista.length || !!problema || registrandoLiquidacion;
+    btnGenerarBoleta.title = btnRegistrarPago.title = problema;
+    if (problema && lista.length) {
+        totalAbonable.textContent = problema;
+        detalleTotal.textContent = 'PENDIENTE';
+        if (!costosCargados || promesaCargaCostos) {
+            subtotalTrabajos.textContent = totalRemis.textContent = detalleSubtotal.textContent = detalleRemis.textContent = '...';
+        }
+        if (!adelantosCargados || promesaCargaAdelantos) totalAdelantos.textContent = '...';
+    }
 
 }
 
@@ -7698,10 +7721,10 @@ function iniciarRefrescoAutomatico() {
 
     refrescoPagos =
         setInterval(
-            () =>
-                cargarPagos(
-                    true
-                ),
+            () => {
+                actualizarAuxiliaresPagos();
+                if (!registrandoLiquidacion) cargarPagos(true);
+            },
             REFRESCO_MS
         );
 
@@ -7731,7 +7754,7 @@ function iniciarRegistroPago() {
         );
 
 
-    if (!lista.length) {
+    if (!lista.length || registrandoLiquidacion || !validarLiquidacion(lista)) {
         return;
     }
 
@@ -8478,8 +8501,13 @@ async function registrarPagoConBoletas(
     asignacionAdelantos = null
 ) {
 
-    const listaCompleta =
-        gruposBoletas.flat();
+    const listaCompleta = gruposBoletas.flat();
+    if (registrandoLiquidacion || !listaCompleta.length) return;
+    const tallerPago = texto(listaCompleta[0].taller);
+    if (!tallerPago || tallerPago !== tallerSeleccionado || listaCompleta.some(i => texto(i.taller) !== tallerPago)) {
+        alert('El taller seleccionado cambió. Volvé a iniciar la liquidación.'); return;
+    }
+    if (!validarLiquidacion(listaCompleta, tallerPago)) return;
 
     const ids =
         Array.from(
@@ -8556,8 +8584,9 @@ async function registrarPagoConBoletas(
 
     try {
 
-        btnRegistrarPago.disabled =
-            true;
+        registrandoLiquidacion = true;
+        btnGenerarBoleta.disabled = true;
+        btnRegistrarPago.disabled = true;
 
         btnRegistrarPago.textContent =
             '⏳ REGISTRANDO...';
@@ -8637,9 +8666,8 @@ async function registrarPagoConBoletas(
 
     } finally {
 
-        btnRegistrarPago.disabled =
-            false;
-
+        registrandoLiquidacion = false;
+        btnRegistrarPago.disabled = true;
         btnRegistrarPago.textContent =
             '💰 REGISTRAR PAGO';
 
@@ -8736,6 +8764,7 @@ btnGenerarBoleta.addEventListener(
         }
 
 
+        if (registrandoLiquidacion || !validarLiquidacion(lista)) return;
         const datos =
             calcularDatosBoleta(
                 lista
@@ -14448,27 +14477,9 @@ operacionAdelantoImporte.addEventListener(
 
 async function iniciar() {
 
-    // PAGOS es la información principal: debe aparecer primero.
-    await cargarPagos(
-        false
-    );
-
-    // COSTOS y ADELANTOS se cargan en paralelo y no bloquean
-    // la aparición de los talleres.
-    Promise.allSettled([
-        cargarCostos(),
-        cargarAdelantos()
-    ]).then(() => {
-
-        if (tallerSeleccionado) {
-            renderizarDetalle(
-                talleres[
-                    tallerSeleccionado
-                ] || []
-            );
-        }
-
-    });
+    // Iniciar las tres consultas en paralelo, sin bloquear los talleres.
+    actualizarAuxiliaresPagos();
+    await cargarPagos(false);
 
     iniciarRefrescoAutomatico();
 
