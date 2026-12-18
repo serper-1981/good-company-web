@@ -85,6 +85,20 @@
 }
 
 @media screen { #filas tr:hover > td { background:#315c91 !important; color:#fff !important; } #filas tr > td { transition:background-color .12s ease; } }
+
+/* Impresión: altura natural y paginación sin hojas vacías. */
+@media print {
+  @page { margin: 10mm; }
+  html, body { height: auto !important; min-height: 0 !important; margin: 0 !important; padding: 0 !important; overflow: visible !important; background: #fff !important; }
+  header, main { width: 100% !important; height: auto !important; min-height: 0 !important; margin: 0 0 6px !important; padding-bottom: 0; }
+  body > :not(header):not(main):not(footer) { display: none !important; }
+  .table-wrap { height: auto !important; max-height: none !important; overflow: visible !important; }
+  #estado:empty { display: none !important; }
+  th { position: static !important; }
+  thead { display: table-header-group; }
+  tr { break-inside: avoid; page-break-inside: avoid; }
+  footer { position: static !important; margin: 0 !important; padding: 4px 0 0 !important; break-before: avoid; }
+}
 </style></head><body><header><img src="https://raw.githubusercontent.com/serper-1981/LOGOS/main/LOGO%20TRANSPARENTE%20BLANCO.png" alt="GOOD COMPANY"><h1>INGRESOS DIARIOS</h1><a class="nav" href="/">← PRINCIPAL</a></header><main><div class="toolbar"><label>DESDE<input type="date" id="desde"></label><label>HASTA<input type="date" id="hasta"></label><label>TALLER<select id="taller"><option value="">TODOS</option></select></label><label>ARTÍCULO<input id="articulo" placeholder="Buscar artículo"></label><label>CANTIDAD MÍNIMA<input type="number" id="cantidadMinima" min="0" step="1" value="0" aria-label="Cantidad mínima por entrega" style="width:160px;max-width:100%;border-color:#0891b2" inputmode="numeric"></label><button class="today" id="hoy">HOY</button><button class="primary" id="actualizar">ACTUALIZAR</button><button onclick="window.print()">IMPRIMIR</button></div><div class="summary"><span id="conteo">0 INGRESOS</span><span>TOTAL INGRESADO: <strong class="total" id="total">0</strong></span></div><div id="estado" class="status" role="status"></div><div class="table-wrap"><table><thead><tr><th>TALLER</th><th>ARTÍCULO</th><th>CANTIDAD</th><th>COLOR</th><th>INGRESO</th><th>HORA</th></tr></thead><tbody id="filas"></tbody></table></div></main><footer>Powerby SerPer · V5</footer><div id="articlePhotoModal" class="article-photo-modal" onclick="if(event.target===this)cerrarFotoArticulo()">
   <div class="article-photo-card">
     <button type="button" class="article-photo-close" onclick="cerrarFotoArticulo()" aria-label="Cerrar">×</button>
